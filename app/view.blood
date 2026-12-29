@@ -10,6 +10,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
             topbar(a, c, mut v, vp)
             sidebar(a, c, mut v, vp)
             desk(a, c, mut v)
+            if a.detail is .Some(d) { details(a, d, c, mut v, vp) }
             if a.sheet is .Some(s) { sheet(a, s, c, mut v, vp) }
             if a.confirm is .Some(q) { confirm(q, c, mut v, vp) }
             if a.palette is .Some(t) { palette(a, t, c, mut v, vp) }
@@ -83,9 +84,8 @@ priv fn labelled(mut v: ui.View<Msg>, c: Colors, key: str, label: str, w: f32, b
 
 priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let busy = a.phase is .Connecting
-    let list = !a.saved.is_empty()
-    let w: f32 = if list { 700.0 } else { 380.0 }
-    let h: f32 = 412.0
+    let w: f32 = 780.0
+    let h: f32 = 470.0
     let x = std.num.max((vp.w - w) / 2.0, 0.0)
     let y = std.num.max((vp.h - h) / 2.0, 0.0)
     v.col("sign", placed(x, y, w, h)) { mut v =>
@@ -135,7 +135,7 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                     v.text_box("problem", a.problem, .Fixed { pt: 324.0 }, .Hug, s)
                 }
             }
-            if list { saved(a, c, mut v) }
+            nearby(a, c, mut v, w - 382.0, h - 2.0)
         }
     }
 }
@@ -164,26 +164,60 @@ priv fn secret(a: App, c: Colors, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn saved(a: App, c: Colors, mut v: ui.View<Msg>) {
+/// Routers heard on this network, then the ones used before.
+priv fn nearby(a: App, c: Colors, mut v: ui.View<Msg>, w: f32, h: f32) {
     let side = v.style(ui.Style { bg: .Some(c.raised) })
-    v.col("saved", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.all(20.0), style: side }) { mut v =>
-        let t = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
-        v.text("title", "Recent routers", t)
-        for i in 0..std.num.min(a.saved.len(), 6) {
-            let s = a.saved[i]
-            let st = v.style(ui.Style {
-                radius: 8.0, bg: .Some(c.pane), hover_bg: .Some(ui.Color.over_srgb(c.pane, c.accent, 0.12)), pad: ui.Insets.xy(12.0, 8.0)
-            })
-            v.row_ix(i, ui.Box { align: .Center, style: st, gap: 6.0 }) { mut v =>
-                v.on_click(.UseSaved(i))
-                v.col("t", ui.Box { w: .Fixed { pt: 226.0 }, gap: 2.0 }) { mut v =>
-                    line(mut v, "n", s.name, 226.0, c.text, 13.5, ui.FACE_SEMIBOLD)
-                    line(mut v, "h", "${s.user} at ${s.host}", 226.0, c.muted, 12.0, ui.FACE_REGULAR)
+    let inner = w - 40.0
+    v.col("list", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: side }) { mut v =>
+        v.scroll("scroll", ui.Box { h: .Fixed { pt: h }, gap: 6.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            let t = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
+            v.text("near", "Nearby routers", t)
+            if a.near.is_empty() {
+                let quiet = ink(mut v, c.faint, 12.5, ui.FACE_REGULAR)
+                let why = if a.near_problem.is_empty() { "Searching. Routers on the same network show up here within a few seconds." } else { a.near_problem }
+                v.text_box("none", why, .Fixed { pt: inner }, .Hug, quiet)
+            }
+            for i in 0..a.near.len() {
+                let n = a.near[i]
+                let lost = n.address.is_empty()
+                let on = !lost && a.host == n.address
+                let place = if lost { "${n.mac}, no IP address" } else { n.address }
+                let more = if n.version.is_empty() { n.board } else { "${n.board}  ${n.version.split(" ")[0]}" }
+                v.row("n${n.mac}", ui.Box { align: .Center, gap: 10.0, style: router_row(mut v, c, on) }) { mut v =>
+                    v.on_click(.UseNear(n.mac.clone()))
+                    v.describe_click_label("Connect to ${n.name}")
+                    dot(mut v, "d", if lost { c.faint } else { c.good })
+                    v.col("t", ui.Box { w: .Fixed { pt: inner - 42.0 }, gap: 2.0 }) { mut v =>
+                        line(mut v, "n", if n.name.is_empty() { "Unnamed router" } else { n.name }, inner - 42.0, c.text, 13.5, ui.FACE_SEMIBOLD)
+                        line(mut v, "a", "$place  $more", inner - 42.0, c.muted, 12.0, ui.FACE_REGULAR)
+                    }
                 }
-                icon_button(mut v, c, "x", "xmark", "Forget ${s.name}", false, .Forget(i))
+            }
+            if !a.saved.is_empty() {
+                let r = v.style(ui.Style { color: .Some(c.muted), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } })
+                v.text("recent", "Recent routers", r)
+            }
+            for i in 0..a.saved.len() {
+                let s = a.saved[i]
+                let on = a.host == s.host && a.user == s.user
+                v.row_ix(i, ui.Box { align: .Center, style: router_row(mut v, c, on), gap: 6.0 }) { mut v =>
+                    v.on_click(.UseSaved(i))
+                    v.col("t", ui.Box { w: .Fixed { pt: inner - 58.0 }, gap: 2.0 }) { mut v =>
+                        line(mut v, "n", s.name, inner - 58.0, c.text, 13.5, ui.FACE_SEMIBOLD)
+                        line(mut v, "h", "${s.user} at ${s.host}", inner - 58.0, c.muted, 12.0, ui.FACE_REGULAR)
+                    }
+                    icon_button(mut v, c, "x", "xmark", "Forget ${s.name}", false, .Forget(i))
+                }
             }
         }
     }
+}
+
+priv fn router_row(mut v: ui.View<Msg>, c: Colors, on: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 8.0, bg: .Some(c.pane), hover_bg: .Some(ui.Color.over_srgb(c.pane, c.accent, 0.12)), pad: ui.Insets.xy(12.0, 8.0)
+        border_w: 1.0, border: .Some(if on { c.accent } else { c.pane })
+    })
 }
 
 // Frame
@@ -205,6 +239,8 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
         }
         v.space()
         if a.demo is .Some(_) { chip(mut v, c, "demo", "Demo router", c.warn) }
+        icon_button(mut v, c, "undo", "undo", "Undo the last change", false, .Do(.Undo))
+        icon_button(mut v, c, "redo", "redo", "Redo", false, .Do(.Redo))
         let find = v.style(ui.Style {
             radius: 7.0, bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), hover_border: .Some(c.faint), pad: ui.Insets.xy(10.0, 0.0)
         })
@@ -330,7 +366,7 @@ priv fn pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.View<Ms
     let slim = at.w < 360.0
     let add_w: f32 = if !s.can_add { 0.0 } else if slim { 34.0 } else { 66.0 }
     let tools_w: f32 = if slim { 82.0 } else { 134.0 }
-    let find_w: f32 = if s.body is .Table | .Log { if at.w > 560.0 { 170.0 } else if at.w > 420.0 { 110.0 } else { 0.0 } } else { 0.0 }
+    let find_w: f32 = if s.body is .Table | .Log | .Menus { if at.w > 560.0 { 170.0 } else if at.w > 420.0 { 110.0 } else { 0.0 } } else { 0.0 }
     v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
         // Whatever the buttons and the filter leave is the handle for moving the pane.
         let find_room = if find_w > 0.0 { find_w + 8.0 } else { 0.0 }
@@ -377,6 +413,7 @@ priv fn pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.View<Ms
         .Table => table(a, p, room, c, mut v)
         .Log => log(a, p, room, c, mut v)
         .Command => command(a, p, room, c, mut v)
+        .Menus => browser(a, p, room, c, mut v)
     }
 }
 
@@ -590,6 +627,7 @@ priv fn table(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View
     let id = x.id
     if !feed.problem.is_empty() { message(mut v, c, room, "The router refused to list this", feed.problem); return }
     if !feed.loaded { message(mut v, c, room, "Reading ${std.text.ascii_lower_str(s.title)}", ""); return }
+    if s.settings { settings(a, p, room, c, mut v); return }
     if feed.rows.is_empty() {
         message(mut v, c, room, "Nothing here yet", if s.can_add { "Use Add to create the first ${s.noun}." } else { "" })
         return
@@ -627,12 +665,12 @@ priv fn table(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View
         for n in first..last {
             let r = feed.rows[rows[n]]
             let key = r.get(".id")
-            let on = key == x.selected
+            let on = !key.is_empty() && key == x.selected
             let st = v.style(ui.Style {
                 bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.17) } else { c.pane })
                 hover_bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.22) } else { ui.Color.over_srgb(c.pane, c.text, 0.05) })
             })
-            v.row("r$key", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: ROW }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.row(if key.is_empty() { "x${rows[n]}" } else { "r$key" }, ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: ROW }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
                 v.on_click(.Pick(id, key.clone()))
                 v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
                     match e.kind {
@@ -690,7 +728,8 @@ priv fn actions(a: App, x: Pane, r: tilebox.ros.Record, room: tilebox.tile.Area,
     v.row("actions", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 46.0 }, align: .Center, gap: 6.0, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         if is_dynamic(r) {
             if x.screen == LEASES { button(mut v, c, "static", "Keep this address", .Normal, .Hug, .MakeStatic(id, key.clone())) }
-            line(mut v, "why", "Managed by the router", std.num.max(room.w - 180.0, 60.0), c.muted, 12.5, ui.FACE_REGULAR)
+            button(mut v, c, "info", "Details", .Normal, .Hug, .Details(id, key.clone()))
+            line(mut v, "why", "Managed by the router", std.num.max(room.w - 270.0, 60.0), c.muted, 12.5, ui.FACE_REGULAR)
             return
         }
         button(mut v, c, "edit", "Edit", .Primary, .Hug, .Edit(id, key.clone()))
@@ -698,10 +737,11 @@ priv fn actions(a: App, x: Pane, r: tilebox.ros.Record, room: tilebox.tile.Area,
             button(mut v, c, "toggle", if r.is_on("disabled") { "Enable" } else { "Disable" }, .Normal, .Hug, .Toggle(id, key.clone()))
         }
         // Order is only meaningful when the whole list is shown as the router has it.
-        if s.ordered && x.filter.is_empty() && x.sort is .None {
+        if s.ordered && room.w > 520.0 && x.filter.is_empty() && x.sort is .None {
             button(mut v, c, "up", "Move up", .Normal, .Hug, .Move(id, key.clone(), true))
             button(mut v, c, "down", "Move down", .Normal, .Hug, .Move(id, key.clone(), false))
         }
+        button(mut v, c, "info", "Details", .Normal, .Hug, .Details(id, key.clone()))
         v.space()
         if s.can_remove { button(mut v, c, "remove", "Remove", .Danger, .Hug, .AskRemove(id, key.clone())) }
     }
@@ -791,7 +831,11 @@ priv fn command(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.Vi
         v.field("line", "/ip address print", x.input, ui.FieldSpec { w: .Fixed { pt: room.w - 88.0 }, style: st }) { move t => Msg.CommandText(id, t) }
         v.on_key(.Enter, ui.Mods {}, .CommandRun(id))
         v.on_key(.Up, ui.Mods {}, .CommandPast(id))
-        button(mut v, c, "run", "Run", .Primary, .Fixed { pt: 58.0 }, .CommandRun(id))
+        if x.running is .Some(_) {
+            button(mut v, c, "stop", "Stop", .Danger, .Fixed { pt: 58.0 }, .StopRun(id))
+        } else {
+            button(mut v, c, "run", "Run", .Primary, .Fixed { pt: 58.0 }, .CommandRun(id))
+        }
     }
 }
 
@@ -802,51 +846,241 @@ priv fn scrim(mut v: ui.View<Msg>, vp: ui.Size, key: str, body: (mut ui.View<Msg
     v.stack(key, ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v => body(mut v) }
 }
 
-priv fn sheet(a: App, s: Sheet, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
-    let kind = a.screens[s.screen]
+priv fn drawer(mut v: ui.View<Msg>, c: Colors, vp: ui.Size, key: str, title: str, body: (mut ui.View<Msg>) -> ()) {
     let w: f32 = 380.0
-    scrim(mut v, vp, "sheet") { mut v =>
+    scrim(mut v, vp, key) { mut v =>
         v.col("at", placed(vp.w - w - 12.0, 12.0, w, vp.h - 24.0)) { mut v =>
             let st = v.style(ui.Style { overlay: true, bg: .Some(c.pane), radius: 12.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
             v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: vp.h - 24.0 }, style: st }) { mut v =>
                 v.row("head", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
-                    let t = ink(mut v, c.text, 16.0, ui.FACE_SEMIBOLD)
-                    v.text("t", if s.id.is_empty() { "Add ${kind.noun}" } else { "Edit ${kind.noun}" }, t)
+                    line(mut v, "t", title, 300.0, c.text, 16.0, ui.FACE_SEMIBOLD)
                     v.space()
                     icon_button(mut v, c, "x", "xmark", "Close", false, .Back)
                 }
                 rule(mut v, c, "r1")
-                v.scroll("body", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
-                    for i in 0..kind.fields.len() { form_field(a, s, i, c, mut v) }
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// Commands worth a warning before they run.
+priv fn warning_for(path: str) -> str {
+    if path.ends_with("/reboot") { return "The router restarts at once. Everyone connected through it is cut off for a minute or two." }
+    if path.ends_with("/shutdown") { return "The router turns off at once and stays off until someone restores its power." }
+    if path.contains("reset-configuration") { return "This erases the router's configuration and restarts it." }
+    if path.contains("format") { return "This erases the whole disk." }
+    if path.contains("downgrade") || path.ends_with("/install") || path.ends_with("/load") { return "The router restarts to do this." }
+    ""
+}
+
+priv fn sheet(a: App, s: Sheet, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let run = s.purpose is .Run
+    drawer(mut v, c, vp, "sheet", s.title) { mut v =>
+        let shown = s.shown()
+        v.scroll("body", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            let warn = if run { warning_for(s.path) } else { "" }
+            if !warn.is_empty() {
+                let w = ink(mut v, c.warn, 13.0, ui.FACE_MEDIUM)
+                v.text_box("warn", warn, .Fixed { pt: 338.0 }, .Hug, w)
+            }
+            if run && !s.id.is_empty() {
+                let w = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+                v.text("on", "Runs on the entry you selected.", w)
+            }
+            if s.fields.len() > SHORT_FORM {
+                let st = field_style(mut v, c, s.find.is_empty())
+                v.field("find", "Find a setting", s.find, ui.FieldSpec { style: st }) { move t => Msg.FormFind(t) }
+            }
+            if s.loading || (run && s.fields.is_empty()) || shown.is_empty() {
+                let w = ink(mut v, c.muted, 13.0, ui.FACE_REGULAR)
+                v.text("none", if s.loading { "Asking the router for the options" } else if run { "This command has no options." } else { "No setting has that name." }, w)
+            }
+            for i in shown { form_field(a, s, i, c, mut v) }
+            if !s.all && s.find.trim().is_empty() && shown.len() < s.fields.len() {
+                button(mut v, c, "all", "Show all ${s.fields.len()} settings", .Normal, .Fixed { pt: 338.0 }, .FormAll)
+            }
+        }
+        if !s.problem.is_empty() {
+            let bad = v.style(ui.Style { color: .Some(c.bad), font: ui.Font.sized(12.5, ui.FACE_MEDIUM), pad: ui.Insets.xy(20.0, 8.0) })
+            v.text_box("bad", s.problem, .Fixed { pt: 378.0 }, .Hug, bad)
+        }
+        rule(mut v, c, "r2")
+        v.row("foot", ui.Box { h: .Fixed { pt: 58.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+            let label = if s.saving { "Saving" } else { match s.purpose { .Add => s.title, .Run => "Run", _ => "Save changes" } }
+            let risky = run && !warning_for(s.path).is_empty()
+            button(mut v, c, "save", label, if risky { .Danger } else { .Primary }, .Fixed { pt: 210.0 }, .FormSave)
+            button(mut v, c, "cancel", "Cancel", .Normal, .Fixed { pt: 118.0 }, .Back)
+        }
+    }
+}
+
+/// Every attribute of one entry, and the commands that can run on it.
+priv fn details(a: App, d: Detail, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let s = a.screens[d.screen]
+    drawer(mut v, c, vp, "detail", "Details") { mut v =>
+        v.scroll("body", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            if a.row_by_id(d.screen, d.id) is .Some(i) {
+                let r = a.feeds[d.screen].rows[i]
+                for q in r.pairs { if q.key != ".id" { pair_row(mut v, c, q, 338.0) } }
+            } else {
+                let w = ink(mut v, c.muted, 13.0, ui.FACE_REGULAR)
+                v.text("gone", "This entry no longer exists.", w)
+            }
+            if a.branch_at(s.path) is .Some(b) {
+                let verbs = extra_verbs(a.branches[b])
+                if !verbs.is_empty() {
+                    let h = v.style(ui.Style { color: .Some(c.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 8.0 } })
+                    v.text("h", "Commands", h)
                 }
-                if !s.problem.is_empty() {
-                    let bad = v.style(ui.Style { color: .Some(c.bad), font: ui.Font.sized(12.5, ui.FACE_MEDIUM), pad: ui.Insets.xy(20.0, 8.0) })
-                    v.text_box("bad", s.problem, .Fixed { pt: w }, .Hug, bad)
-                }
-                rule(mut v, c, "r2")
-                v.row("foot", ui.Box { h: .Fixed { pt: 58.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
-                    let label = if s.saving { "Saving" } else if s.id.is_empty() { "Add ${kind.noun}" } else { "Save changes" }
-                    button(mut v, c, "save", label, .Primary, .Fixed { pt: 210.0 }, .FormSave)
-                    button(mut v, c, "cancel", "Cancel", .Normal, .Fixed { pt: 118.0 }, .Back)
+                for w in verbs {
+                    button(mut v, c, "v$w", tilebox.ros.pretty(w), .Normal, .Fixed { pt: 338.0 }, .RunForm("${s.path}/$w", d.id.clone()))
+                    v.spacer("g$w", .Fill, .Fixed { pt: 6.0 })
                 }
             }
         }
     }
 }
 
+priv fn pair_row(mut v: ui.View<Msg>, c: Colors, q: tilebox.ros.Pair, w: f32) {
+    v.row("k${q.key}", ui.Box { w: .Fixed { pt: w }, gap: 12.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        let k = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+        v.text_box("k", tilebox.ros.pretty(q.key), .Fixed { pt: w * 0.42 - 12.0 }, .Hug, k)
+        let t = ink(mut v, if q.value.is_empty() { c.faint } else { c.text }, 12.5, ui.FACE_REGULAR)
+        v.text_box("v", if q.value.is_empty() { "Not set" } else if secret_key(q.key) { "(hidden)" } else { q.value }, .Fixed { pt: w * 0.58 }, .Hug, t)
+    }
+}
+
+priv const USUAL: [str; 16] = [
+    "print", "get", "getall", "find", "add", "set", "remove", "enable", "disable", "edit", "export", "comment", "move", "unset", "listen", "make-static"
+]
+
+/// The commands of a menu that have no button of their own.
+pub fn extra_verbs(b: Branch) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in b.names("cmd") { if !tilebox.ros.listed(USUAL, w) { out.push(w.clone()) } }
+    out
+}
+
+/// A menu that holds one set of settings.
+priv fn settings(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
+    let x = a.panes[p]
+    let s = a.screens[x.screen]
+    let r = a.feeds[x.screen].rows[0]
+    let want = std.text.ascii_lower_str(x.filter)
+    v.scroll("set", ui.Box { h: .Fixed { pt: room.h - 47.0 }, pad: ui.Insets.xy(18.0, 10.0) }) { mut v =>
+        for q in r.pairs {
+            if !want.is_empty() && !q.key.contains(want) && !std.text.ascii_lower_str(q.value).contains(want) { continue }
+            pair_row(mut v, c, q, std.num.min(room.w - 40.0, 620.0))
+        }
+    }
+    rule(mut v, c, "srule")
+    let st = v.style(ui.Style { bg: .Some(c.raised) })
+    v.row("foot", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 46.0 }, align: .Center, gap: 6.0, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        if a.branch_at(s.path) is .Some(b) {
+            if a.branches[b].has("cmd", "set") { button(mut v, c, "edit", "Change settings", .Primary, .Hug, .EditSettings(x.id)) }
+            for w in extra_verbs(a.branches[b]) { button(mut v, c, "v$w", tilebox.ros.pretty(w), .Normal, .Hug, .RunForm("${s.path}/$w", "")) }
+        }
+    }
+}
+
+/// One line of the menu browser.
+priv fn menu_row(mut v: ui.View<Msg>, c: Colors, key: str, icon: str, label: str, note: str, w: f32, strong: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(c.pane), hover_bg: .Some(ui.Color.over_srgb(c.pane, c.text, 0.07)) })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        glyph(mut v, "i", icon, 14.0, if strong { c.accent } else { c.faint })
+        line(mut v, "t", label, w * 0.5, c.text, 13.0, if strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        line(mut v, "n", note, w * 0.5 - 54.0, c.faint, 12.0, ui.FACE_MONO)
+    }
+}
+
+/// Commands that make sense at the top level. The rest there is the scripting language.
+priv const TOP: [str; 3] = ["ping", "undo", "redo"]
+
+priv fn browser(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
+    let x = a.panes[p]
+    let id = x.id
+    let w = room.w - 24.0
+    v.row("crumbs", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        button(mut v, c, "root", "All menus", .Ghost, .Hug, .Enter(id, ""))
+        let path = ""
+        for part in x.at.split("/") {
+            if part.is_empty() { continue }
+            path.push("/")
+            path.push(part)
+            let s = ink(mut v, c.faint, 13.0, ui.FACE_REGULAR)
+            v.text("s$path", "/", s)
+            button(mut v, c, "c$path", part, .Ghost, .Hug, .Enter(id, path.clone()))
+        }
+    }
+    v.scroll("body", ui.Box { h: .Fixed { pt: room.h - 38.0 }, gap: 1.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        let want = std.text.ascii_lower_str(x.filter.trim())
+        if !want.is_empty() {
+            let hits: u64 = 0
+            for m in tilebox.ros.menus() {
+                let title = tilebox.ros.title_of(m)
+                if !m.contains(want) && !std.text.ascii_lower_str(title).contains(want) { continue }
+                menu_row(mut v, c, m, "list", title, m, w, true, .OpenMenu(m.clone()))
+                hits += 1
+            }
+            if hits == 0 {
+                let q = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+                v.text("none", "No common menu has that name. Clear the filter to browse the router's full list.", q)
+            }
+            return
+        }
+        let ready = if a.branch_at(x.at) is .Some(b) { a.branches[b].loaded } else { false }
+        if !ready {
+            let q = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+            v.text("wait", "Asking the router what it can do", q)
+            return
+        }
+        let .Some(b) = a.branch_at(x.at) else { return }
+        let here = a.branches[b]
+        if here.guessed {
+            let q = v.style(ui.Style { color: .Some(c.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 6.0) })
+            v.text_box("old", "This router can't list its own menus, so these are the common ones.", .Fixed { pt: w }, .Hug, q)
+        }
+        if here.has("cmd", "print") {
+            menu_row(mut v, c, "open", "list", "Open ${tilebox.ros.title_of(x.at)}", x.at, w, true, .OpenMenu(x.at.clone()))
+        }
+        for n in here.names("dir") {
+            let path = "${x.at}/$n"
+            menu_row(mut v, c, "d$n", "folder", tilebox.ros.pretty(n), path, w, true, .Enter(id, path.clone()))
+        }
+        for n in extra_verbs(here) {
+            if x.at.is_empty() && !tilebox.ros.listed(TOP, n) { continue }
+            let path = "${x.at}/$n"
+            menu_row(mut v, c, "v$n", "terminal", "Run ${tilebox.ros.pretty(n)}", path, w, false, .RunForm(path.clone(), ""))
+        }
+    }
+}
+
 priv fn form_field(a: App, s: Sheet, i: u64, c: Colors, mut v: ui.View<Msg>) {
-    let f = a.screens[s.screen].fields[i]
+    let f = s.fields[i]
     let value = s.values[i]
-    v.col_ix(i, ui.Box { w: .Fixed { pt: 338.0 }, gap: 5.0 }) { mut v =>
+    let open = s.open is .Some(o) && o == i
+    v.col("f${f.key}", ui.Box { w: .Fixed { pt: 338.0 }, gap: 5.0 }) { mut v =>
         let l = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
         v.text("l", if f.required { "${f.label} (required)" } else { f.label }, l)
         let options: Vec<str> = []
         match f.input {
             .Text => {
-                let st = field_style(mut v, c, value.is_empty())
-                v.field("f", if f.hint.is_empty() { f.label } else { f.hint }, value, ui.FieldSpec { style: st }) { move t => Msg.FormValue(i, t) }
-                v.on_key(.Enter, ui.Mods {}, .FormSave)
-                return
+                // Forms built from the router's own list can also ask it for values.
+                let asks = s.purpose is .Run || a.screens[s.screen].found
+                v.row("line", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let st = field_style(mut v, c, value.is_empty())
+                    let wide: f32 = if asks { 304.0 } else { 338.0 }
+                    v.field("f", if f.hint.is_empty() { f.label } else { f.hint }, value, ui.FieldSpec { w: .Fixed { pt: wide }, style: st }) { move t => Msg.FormValue(i, t) }
+                    v.on_key(.Enter, ui.Mods {}, .FormSave)
+                    if asks { icon_button(mut v, c, "ask", if open { "up" } else { "down" }, "Suggest values for ${f.label}", open, .FormHint(i)) }
+                }
+                if open && s.hints.is_empty() {
+                    let q = ink(mut v, c.faint, 12.0, ui.FACE_REGULAR)
+                    v.text("q", if s.hinting { "Asking the router" } else { "The router has no suggestions for this." }, q)
+                }
+                for h in s.hints { if open { options.push(h.clone()) } }
             }
             .Choice(all) => { for o in all { options.push(o.clone()) } }
             .Interface => {
@@ -854,21 +1088,22 @@ priv fn form_field(a: App, s: Sheet, i: u64, c: Colors, mut v: ui.View<Msg>) {
                 for r in a.feeds[INTERFACES].rows { options.push(r.get("name")) }
             }
         }
-        let open = s.open is .Some(o) && o == i
-        let st = v.style(ui.Style {
-            bg: .Some(c.desk), border_w: 1.0, border: .Some(if open { c.accent } else { c.line }), hover_border: .Some(c.faint), radius: 7.0
-            pad: ui.Insets.xy(10.0, 0.0)
-        })
-        v.row("pick", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, style: st }) { mut v =>
-            v.on_click(.FormOpen(i))
-            v.describe_click_label("Choose ${f.label}")
-            let empty = value.is_empty()
-            let t = ink(mut v, if empty { c.faint } else { c.text }, 13.0, ui.FACE_REGULAR)
-            v.text("t", if empty { if f.required { "Choose one" } else { "Any" } } else { value }, t)
-            v.space()
-            glyph(mut v, "i", if open { "up" } else { "down" }, 14.0, c.faint)
+        if !(f.input is .Text) {
+            let st = v.style(ui.Style {
+                bg: .Some(c.desk), border_w: 1.0, border: .Some(if open { c.accent } else { c.line }), hover_border: .Some(c.faint), radius: 7.0
+                pad: ui.Insets.xy(10.0, 0.0)
+            })
+            v.row("pick", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, style: st }) { mut v =>
+                v.on_click(.FormOpen(i))
+                v.describe_click_label("Choose ${f.label}")
+                let empty = value.is_empty()
+                let t = ink(mut v, if empty { c.faint } else { c.text }, 13.0, ui.FACE_REGULAR)
+                v.text("t", if empty { if f.required { "Choose one" } else { "Not set" } } else { value }, t)
+                v.space()
+                glyph(mut v, "i", if open { "up" } else { "down" }, 14.0, c.faint)
+            }
         }
-        if open {
+        if open && !options.is_empty() {
             let box = v.style(ui.Style { bg: .Some(c.raised), radius: 7.0, border_w: 1.0, border: .Some(c.line), pad: ui.Insets.all(4.0), clip_children: true })
             v.col("menu", ui.Box { gap: 1.0, style: box }) { mut v =>
                 for k in 0..options.len() {
@@ -878,7 +1113,7 @@ priv fn form_field(a: App, s: Sheet, i: u64, c: Colors, mut v: ui.View<Msg>) {
                         hover_bg: .Some(ui.Color.over_srgb(c.raised, c.text, 0.1)), color: .Some(c.text), pad: ui.Insets.xy(8.0, 5.0)
                         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
                     })
-                    v.button_box("o$k", if options[k].is_empty() { "Any" } else { options[k] }, .Fill, .Fixed { pt: 28.0 }, o, .FormPick(i, options[k].clone()))
+                    v.button_box("o$k", if options[k].is_empty() { "Not set" } else { options[k] }, .Fill, .Fixed { pt: 28.0 }, o, .FormPick(i, options[k].clone()))
                 }
             }
         }

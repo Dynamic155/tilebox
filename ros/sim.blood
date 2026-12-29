@@ -4,7 +4,13 @@ namespace tilebox.ros
 
 pub struct Table { pub path: str, pub rows: Vec<Record>, pub single: bool = false }
 
+/// A command that keeps answering, such as ping.
+priv struct Job { tag: str, next: u64, sent: u64, count: u64, host: str }
+
 pub struct Sim {
+    priv jobs: Vec<Job> = []
+    priv past: Vec<Vec<Table>> = []
+    priv future: Vec<Vec<Table>> = []
     pub tables: Vec<Table> = []
     pub user: str = "admin"
     pub password: str = ""
@@ -151,6 +157,33 @@ pub fn Sim.office() -> Sim {
         "time=08:40:30|topics=route,info|message=gateway 192.168.8.1 reachable"
         "time=09:02:15|topics=wireguard,info|message=wg-remote: handshake completed for peer thabo-laptop"
     ])
+    s.seed("/ip/pool", ["name=pool-staff|ranges=10.10.10.20-10.10.10.200", "name=pool-voip|ranges=10.10.20.10-10.10.20.100", "name=pool-guest|ranges=10.10.30.100-10.10.30.250"])
+    s.seed("/ip/arp", [
+        "address=10.10.10.30|mac-address=00:11:32:AA:0C:7E|interface=vlan10-staff|status=reachable|dynamic=true|disabled=false"
+        "address=203.0.113.17|mac-address=00:1B:54:C2:00:01|interface=ether1|status=reachable|dynamic=true|disabled=false"
+    ])
+    s.seed("/ip/neighbor", ["interface=ether3|address=10.10.10.2|mac-address=48:A9:8A:33:01:10|identity=core-switch|platform=MikroTik|version=7.16.2|board=CRS326-24G-2S+"])
+    s.seed("/ip/service", [
+        "name=ssh|port=22|address=10.10.10.0/24|disabled=false", "name=www|port=80|disabled=true"
+        "name=winbox|port=8291|address=10.10.10.0/24|disabled=false", "name=api|port=8728|address=10.10.10.0/24|disabled=false"
+    ])
+    s.seed_single("/ip/dns", "servers=1.1.1.1,9.9.9.9|dynamic-servers=|allow-remote-requests=true|max-udp-packet-size=4096|cache-size=2048|cache-max-ttl=1w|cache-used=112")
+    s.seed("/ip/dns/static", ["name=nas.office.lan|address=10.10.10.30|ttl=1d|disabled=false|dynamic=false", "name=printer.office.lan|address=10.10.10.31|ttl=1d|disabled=false|dynamic=false"])
+    s.seed("/interface/vlan", [
+        "name=vlan10-staff|vlan-id=10|interface=bridge|mtu=1500|running=true|disabled=false"
+        "name=vlan20-voip|vlan-id=20|interface=bridge|mtu=1500|running=true|disabled=false"
+        "name=vlan30-guest|vlan-id=30|interface=bridge|mtu=1500|running=true|disabled=false"
+    ])
+    s.seed("/interface/bridge", ["name=bridge|protocol-mode=rstp|vlan-filtering=true|mtu=auto|running=true|disabled=false"])
+    s.seed("/interface/bridge/port", ["interface=ether3|bridge=bridge|pvid=1|disabled=false", "interface=ether4|bridge=bridge|pvid=30|disabled=false", "interface=sfp-sfpplus1|bridge=bridge|pvid=10|disabled=false"])
+    s.seed("/interface/wireguard", ["name=wg-remote|listen-port=13231|mtu=1420|running=true|disabled=false"])
+    s.seed("/interface/wireguard/peers", ["name=thabo-laptop|interface=wg-remote|allowed-address=10.99.0.10/32|last-handshake=1m12s|rx=182364123|tx=912364123|disabled=false"])
+    s.seed("/queue/simple", ["name=guest-limit|target=vlan30-guest|max-limit=20M/50M|disabled=false|dynamic=false"])
+    s.seed("/user", ["name=admin|group=full|last-logged-in=2026-12-29 08:12:44|disabled=false", "name=netops|group=write|disabled=false"])
+    s.seed("/file", ["name=office-gw.backup|type=backup|size=182364|last-modified=2026-12-01 02:00:00"])
+    s.seed("/system/scheduler", ["name=nightly-backup|start-time=02:00:00|interval=1d|on-event=backup|disabled=false"])
+    s.seed_single("/system/clock", "time=09:14:20|date=2026-12-29|time-zone-name=Africa/Johannesburg|time-zone-autodetect=true")
+    s.seed_single("/system/ntp/client", "enabled=true|mode=unicast|servers=time.cloudflare.com|status=synchronized")
     s
 }
 
@@ -176,6 +209,138 @@ pub fn Sim.advance(mut s: Sim, ms: u64) {
     }
 }
 
+/// Appends the replies of commands that keep running.
+pub fn Sim.poll(mut s: Sim, mut out: std.bytes.Bytes) {
+    let left: Vec<Job> = []
+    for j in s.jobs {
+        let job = j.clone()
+        let over = false
+        while !over && s.ms >= job.next {
+            let ms = 9 + (job.sent * 7) % 5
+            push_sentence(mut out, ["!re", "=seq=${job.sent}", "=host=${job.host}", "=size=56", "=ttl=57", "=time=${ms}ms", job.tag.clone()])
+            job.sent += 1
+            job.next += 1000
+            if job.count > 0 && job.sent >= job.count { over = true }
+        }
+        if over { push_sentence(mut out, ["!done", job.tag.clone()]) } else { left.push(job) }
+    }
+    s.jobs = left
+}
+
+/// Commands that do not belong to a table. Returns false when `cmd` is not one of them.
+priv fn Sim.special(mut s: Sim, cmd: str, args: Record, tag: str, mut out: std.bytes.Bytes) -> bool {
+    match cmd {
+        "/ping" => {
+            let host = args.get("address")
+            if host.is_empty() {
+                trap(mut out, tag, "missing value(s) of argument(s) address")
+            } else {
+                s.jobs.push(Job { tag: tag.clone(), next: s.ms, sent: 0, count: std.num.parse_u64(args.get("count")) ?? 0, host })
+            }
+        }
+        "/cancel" => {
+            let want = ".tag=${args.get("tag")}"
+            for j in s.jobs { if j.tag == want { push_sentence(mut out, ["!trap", "=category=2", "=message=interrupted", want.clone()]) } }
+            push_sentence(mut out, ["!done", tag.clone()])
+            for j in s.jobs { if j.tag == want { push_sentence(mut out, ["!done", want.clone()]) } }
+            s.jobs.retain { j => j.tag != want }
+        }
+        "/undo" | "/redo" => {
+            let now = s.tables.clone()
+            let got = if cmd == "/undo" { try s.past.pop() } else { try s.future.pop() }
+            match got {
+                .Ok(t) => {
+                    if cmd == "/undo" { s.future.push(now) } else { s.past.push(now) }
+                    s.tables = t.clone()
+                    push_sentence(mut out, ["!done", tag.clone()])
+                }
+                .Err(_) => trap(mut out, tag, if cmd == "/undo" { "nothing to undo" } else { "nothing to redo" })
+            }
+        }
+        "/system/reboot" | "/system/shutdown" | "/ip/dns/cache/flush" => push_sentence(mut out, ["!done", tag.clone()])
+        "/console/inspect" => {
+            match args.get("request") {
+                "child" => s.children(args.get("path"), tag, mut out)
+                "completion" => s.complete(args.get("input"), tag, mut out)
+                _ => {}
+            }
+            push_sentence(mut out, ["!done", tag.clone()])
+        }
+        _ => return false
+    }
+    true
+}
+
+priv const READ_ONLY: [str; 10] = [".id", "dynamic", "running", "rx", "tx", "last-handshake", "status", "cache-used", "dynamic-servers", "last-logged-in"]
+
+priv fn child(mut out: std.bytes.Bytes, tag: str, name: str, kind: str) {
+    push_sentence(mut out, ["!re", "=type=child", "=name=$name", "=node-type=$kind", tag.clone()])
+}
+
+/// What `/console/inspect request=child` lists at `path`.
+priv fn Sim.children(s: Sim, path: str, tag: str, mut out: std.bytes.Bytes) {
+    let at = if path.is_empty() { "" } else { "/${path.replace(",", "/")}" }
+    push_sentence(mut out, ["!re", "=type=self", "=name=", "=node-type=dir", tag.clone()])
+    let said: Vec<str> = []
+    let prefix = "$at/"
+    for t in s.tables {
+        if !t.path.starts_with(prefix) { continue }
+        let rest = t.path[prefix.len()..].clone()
+        let name = rest.split("/")[0].clone()
+        if said.contains(name) { continue }
+        said.push(name.clone())
+        child(mut out, tag, name, "dir")
+    }
+    let extra: Vec<str> = match at {
+        "" => ["ping", "undo", "redo"]
+        "/system" => ["reboot", "shutdown"]
+        "/ip/dns/cache" => ["flush"]
+        "/ping" => []
+        _ => []
+    }
+    for e in extra { child(mut out, tag, e, "cmd") }
+    if at == "/ip/dns" { child(mut out, tag, "cache", "dir") }
+    if at == "/ping" { for w in ["address", "count", "interface", "size", "src-address"] { child(mut out, tag, w, "arg") } }
+    if s.table(at) is .Some(t) {
+        child(mut out, tag, "print", "cmd")
+        child(mut out, tag, "set", "cmd")
+        if !s.tables[t].single { for w in ["add", "remove", "enable", "disable", "move", "unset", "find"] { child(mut out, tag, w, "cmd") } }
+        return
+    }
+    for verb in ["add", "set"] {
+        if !at.ends_with("/$verb") { continue }
+        let home = at[..at.len() - 4].clone()
+        let .Some(t) = s.table(home) else { return }
+        if verb == "set" && !s.tables[t].single { child(mut out, tag, "numbers", "arg") }
+        let names: Vec<str> = []
+        for r in s.tables[t].rows { for p in r.pairs { if !names.contains(p.key) { names.push(p.key.clone()) } } }
+        if !s.tables[t].single && !names.contains("comment") { names.push("comment") }
+        for w in names {
+            if listed(READ_ONLY, w) { continue }
+            child(mut out, tag, w, "arg")
+        }
+    }
+}
+
+/// Suggests the values already used for the argument that `input` ends with.
+priv fn Sim.complete(s: Sim, input: str, tag: str, mut out: std.bytes.Bytes) {
+    let parts = input.trim().split(" ")
+    if parts.len() < 2 { return }
+    let head = parts[0].clone()
+    let cut: u64 = 0
+    for i in 0..head.len() { if head.byte(i) == '/' { cut = i } }
+    let key = parts[parts.len() - 1].replace("=", "")
+    let said: Vec<str> = []
+    if s.table(head[..cut]) is .Some(t) {
+        for r in s.tables[t].rows {
+            let v = r.get(key)
+            if v.is_empty() || said.contains(v) { continue }
+            said.push(v.clone())
+            push_sentence(mut out, ["!re", "=type=completion", "=completion=$v", "=style=none", "=show=true", tag.clone()])
+        }
+    }
+}
+
 /// Rises to `half` and falls back to zero, over and over.
 priv fn swing(at: u64, half: u64) -> u64 {
     let k = at % (half * 2)
@@ -192,9 +357,10 @@ pub fn Sim.receive(mut s: Sim, bytes: [u8], mut out: std.bytes.Bytes) fails { Ba
     s.dec.feed(bytes)
     while true {
         let got = s.dec.next()?
-        let .Some(words) = got else { return }
+        let .Some(words) = got else { break }
         s.answer(words, mut out)
     }
+    s.poll(mut out)
 }
 
 priv fn trap(mut out: std.bytes.Bytes, tag: str, message: str) {
@@ -232,6 +398,7 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
         push_sentence(mut out, ["!fatal", "not logged in"])
         return
     }
+    if s.special(cmd, args, tag, mut out) { return }
     let cut: u64 = 0
     for i in 0..cmd.len() { if cmd.byte(i) == '/' { cut = i } }
     let path = cmd[..cut].clone()
@@ -239,6 +406,11 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
     let .Some(t) = s.table(path) else {
         trap(mut out, tag, "no such command prefix")
         return
+    }
+    if verb != "print" && verb != "getall" {
+        if s.past.len() == 20 { let _ = try s.past.remove(0) }
+        s.past.push(s.tables.clone())
+        s.future.clear()
     }
     let problem = match verb {
         "print" | "getall" => { s.print(t, tests, tag, mut out); return }
@@ -318,6 +490,8 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
     if problem.is_empty() {
         push_sentence(mut out, ["!done", tag])
     } else {
+        // Nothing changed, so there is nothing to undo.
+        let _ = try s.past.pop()
         trap(mut out, tag, problem)
     }
 }
@@ -389,4 +563,4 @@ priv fn Sim.print(s: Sim, t: u64, tests: Vec<Pair>, tag: str, mut out: std.bytes
 pub fn Sim.clone_state(s: Sim) -> Sim { s.clone() }
 
 /// Forgets the current session, as when a client disconnects.
-pub fn Sim.sign_out(mut s: Sim) { s.logged_in = false; s.dec = Decoder {} }
+pub fn Sim.sign_out(mut s: Sim) { s.logged_in = false; s.dec = Decoder {}; s.jobs.clear() }

@@ -1,0 +1,73 @@
+/// MikroTik Neighbor Discovery: routers broadcast who they are on UDP port 5678, and answer at once
+/// when somebody broadcasts four zero bytes.
+namespace tilebox.ros
+
+pub const MNDP_PORT: u16 = 5678
+
+/// A router heard on the local network.
+@derive(Eq)
+pub struct Neighbor {
+    pub name: str = ""
+    /// Empty when the router has no IPv4 address on this network.
+    pub address: str = ""
+    pub mac: str = ""
+    pub version: str = ""
+    pub board: str = ""
+    pub uptime: u64 = 0
+    pub seen: u64 = 0
+}
+
+/// Asks every router in reach to announce itself.
+pub fn probe() -> Vec<u8> { [0, 0, 0, 0] }
+
+/// Text from the network, without control characters and at most 64 characters long.
+priv fn clean(bytes: [u8]) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.from_utf8_lossy(bytes).chars() {
+        let u: u32 = c
+        if u < 32 || (u >= 127 && u < 160) { continue }
+        if n == 64 { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+priv fn mac_text(b: [u8]) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..b.len() {
+        if i > 0 { out.push(":") }
+        let hi = (b[i] >> 4).to_u64()
+        let lo = (b[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+/// Reads one announcement. Anything that is not one gives `.None`, including our own probe.
+pub fn read_announcement(b: [u8]) -> Option<Neighbor> {
+    let n = Neighbor {}
+    // Two bytes of header and a sequence number come first.
+    let at: u64 = 4
+    while at + 4 <= b.len() {
+        let kind = (b[at].to_u64() << 8) | b[at + 1].to_u64()
+        let len = (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+        let from = at + 4
+        at = from + len
+        if at > b.len() { return .None }
+        let v = b[from..at]
+        if kind == 1 && len == 6 { n.mac = mac_text(v) }
+        if kind == 5 { n.name = clean(v) }
+        if kind == 7 { n.version = clean(v) }
+        if kind == 10 && len == 4 {
+            // The one little-endian number in the packet.
+            n.uptime = v[0].to_u64() | (v[1].to_u64() << 8) | (v[2].to_u64() << 16) | (v[3].to_u64() << 24)
+        }
+        if kind == 12 { n.board = clean(v) }
+        if kind == 17 && len == 4 { n.address = std.sys.Ipv4Addr.from_octets([v[0], v[1], v[2], v[3]]).text() }
+    }
+    if n.mac.is_empty() { .None } else { .Some(n) }
+}

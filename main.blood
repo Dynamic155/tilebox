@@ -8,17 +8,25 @@ priv fn shell(a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.
         capacity: 4096
     })
     sh.on_change { info => tilebox.app.Msg.Resized(info.w, info.h) }
-    // Quick while an answer is due, slow otherwise, and not at all when there is nothing to wait for.
+    // Quick while an answer is due, slow otherwise.
     if a.is_waiting() {
         sh.every("tick", std.time.millis(40), .Tick)
     } else if a.phase is .Online {
         sh.every("tick", std.time.millis(250), .Tick)
+    } else {
+        // Listening for nearby routers.
+        sh.every("tick", std.time.millis(500), .Tick)
     }
 }
 
 priv fn on(mut a: tilebox.app.App, move msg: tilebox.app.Msg, mut cmds: ui.Cmds<tilebox.app.Msg>) {
     let was = a.palette is .Some(_)
+    let chose = msg is .UseNear(_) | .UseSaved(_)
     a.update(msg)
+    if chose && a.problem.is_empty() {
+        // The address is filled in, so the password is all that is left to type.
+        cmds.focus(ui.key("root").child("sign").child("card").child("form").child("pass").child("box").child("f"))
+    }
     if !was && a.palette is .Some(_) {
         cmds.focus(ui.key("root").child("palette").child("at").child("card").child("q"))
     }
@@ -171,6 +179,79 @@ priv fn receive_some(mut a: tilebox.app.App, fd: std.os.Fd) -> bool needs { std.
     lost
 }
 
+/// The socket that hears routers announce themselves. It is open only while signed out.
+priv linear enum Radar {
+    Off
+    /// Another program has the port, or the system refused. Tried again at the given time.
+    Blocked(u64)
+    On { fd: std.os.Fd, asked: u64 }
+}
+
+priv fn close_radar(move r: Radar) needs { std.sys.Net } {
+    match move r {
+        .Off => {}
+        .Blocked(_) => {}
+        .On { fd, asked: _ } => std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn open_radar(mut a: tilebox.app.App) -> Radar needs { std.sys.Net } {
+    let fd = try { std.sys.Net.socket(.V4, .Datagram)? } catch {
+        std.sys.IoError { .. } => { a.near_problem = "This computer does not allow searching the network."; return .Blocked(a.now) }
+    }
+    let ok = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Net.set_broadcast(fd, true)?
+        std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(tilebox.ros.MNDP_PORT))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok {
+        a.near_problem = ""
+        return .On { fd: move fd, asked: 0 }
+    }
+    std.sys.Net.close_quiet(move fd)
+    a.near_problem = "Another program, probably WinBox, is using the search port. Close it to find routers here."
+    .Blocked(a.now)
+}
+
+/// Asks on every network this computer is on. A plain broadcast leaves through only one of them.
+priv fn ask_around(fd: std.os.Fd) needs { std.sys.Net } {
+    let everyone = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), tilebox.ros.MNDP_PORT)
+    let _ = std.sys.Net.send_to(fd, everyone, tilebox.ros.probe()) catch { std.sys.IoError { .. } => 0 }
+    let mine: Vec<std.sys.Ipv4Addr> = std.sys.Net.local_addrs() catch { std.sys.IoError { .. } => [] }
+    for ip in mine {
+        try {
+            let one = std.sys.Net.socket(.V4, .Datagram)?
+            defer std.sys.Net.close_quiet(move one)
+            std.sys.Net.set_broadcast(one, true)?
+            std.sys.Net.bind(one, std.sys.SocketAddr.v4(ip, 0))?
+            let _ = std.sys.Net.send_to(one, everyone, tilebox.ros.probe())?
+        } catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+/// Listens for nearby routers while signed out.
+priv fn scan(mut a: tilebox.app.App, move r: Radar) -> Radar needs { std.sys.Net } {
+    if !(a.phase is .SignedOut) {
+        close_radar(move r)
+        return .Off
+    }
+    match move r {
+        .Off => open_radar(mut a)
+        .Blocked(at) => if a.now > at + 5000 { open_radar(mut a) } else { .Blocked(at) }
+        .On { fd, asked } => {
+            let last = asked
+            if last == 0 || a.now > last + 5000 { ask_around(fd); last = a.now }
+            for _i in 0..64u64 {
+                let got = std.bytes.Bytes.new()
+                let info = std.sys.Net.recv_from(fd, mut got, 2048) catch { std.sys.IoError { .. } => break }
+                a.heard(got.view_of(), info.addr.ip().text())
+            }
+            .On { fd: move fd, asked: last }
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let a = tilebox.app.App.start()
@@ -183,10 +264,12 @@ pub fn main() -> u8 {
         let r = ui.app.Runner.open<ui.app.Main, tilebox.app.Msg>()
         defer r.close()
         let link: Link = .Off
+        let radar: Radar = .Off
         a.now = std.sys.Clock.now() / 1_000_000
         while r.next(mut a, shell, tilebox.app.draw, on) {
             a.now = std.sys.Clock.now() / 1_000_000
             if a.demo is .Some(_) { a.pump_demo() } else { link = pump(mut a, move link) }
+            radar = scan(mut a, move radar)
             if a.repaint {
                 a.repaint = false
                 r.invalidate(ui.app.MAIN)
@@ -197,6 +280,7 @@ pub fn main() -> u8 {
                 store_saved(a.saved) catch { std.sys.IoError { .. } => a.say("Could not save the list of routers.", .Warn) }
             }
         }
+        close_radar(move radar)
         drop_link(move link)
         0
     }

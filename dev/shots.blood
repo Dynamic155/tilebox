@@ -24,6 +24,13 @@ pub fn scene(name: str) -> tilebox.app.App {
     if name == "signin" || name == "signin-new" {
         a.host = "192.168.88.1"
         if name == "signin" {
+            a.host = "10.10.10.1"
+            a.near = [
+                tilebox.ros.Neighbor { name: "branch-ap", address: "10.10.10.4", mac: "48:A9:8A:33:02:01", board: "cAP ax", version: "7.16.2" }
+                tilebox.ros.Neighbor { name: "core-switch", address: "10.10.10.2", mac: "48:A9:8A:33:01:10", board: "CRS326-24G-2S+", version: "7.16.2" }
+                tilebox.ros.Neighbor { name: "MikroTik", mac: "D4:01:C3:9A:00:15", board: "hAP ax lite", version: "7.15.3" }
+                tilebox.ros.Neighbor { name: "office-gw", address: "10.10.10.1", mac: "48:A9:8A:10:22:01", board: "RB5009UG+S+", version: "7.16.2" }
+            ]
             a.saved = [
                 tilebox.app.Saved { name: "office-gw", host: "10.10.10.1", port: "8728", user: "admin" }
                 tilebox.app.Saved { name: "branch-cpt", host: "10.50.0.1", port: "8728", user: "netops" }
@@ -71,6 +78,29 @@ pub fn scene(name: str) -> tilebox.app.App {
             a.pump_demo()
         }
         a.update(.Split(id, .Right))
+    }
+    if name == "menus" {
+        a.update(.Do(.Go(3)))
+        a.update(.Do(.Open(tilebox.app.MENUS)))
+        a.update(.OpenMenu("/ip/dns"))
+        a.update(.OpenMenu("/interface/vlan"))
+        run_demo(mut a, 3)
+        for p in a.panes { if p.screen == tilebox.app.MENUS { a.update(.Enter(p.id, "/interface")); break } }
+        run_demo(mut a, 2)
+    }
+    if name == "details" {
+        a.update(.Do(.Go(1)))
+        run_demo(mut a, 3)
+        a.update(.Details(a.panes[5].id, first_id(a, tilebox.app.LEASES, 2)))
+    }
+    if name == "reboot" { a.update(.RunForm("/system/reboot", "")); run_demo(mut a, 1) }
+    if name == "ping" {
+        a.update(.Do(.Go(3)))
+        a.update(.Do(.Tool(0)))
+        run_demo(mut a, 1)
+        a.update(.FormValue(0, "1.1.1.1"))
+        a.update(.FormSave)
+        run_demo(mut a, 9)
     }
     if name == "many" {
         for s in [tilebox.app.ROUTES, tilebox.app.LEASES, tilebox.app.FILTER] { a.update(.Do(.Open(s))) }

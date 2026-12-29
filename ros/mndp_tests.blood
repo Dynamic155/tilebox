@@ -1,0 +1,51 @@
+namespace tilebox.ros
+
+priv fn put(mut out: std.bytes.Bytes, kind: u8, value: [u8]) {
+    out.push_byte(0)
+    out.push_byte(kind)
+    out.push_u16_be(value.len().to_u16())
+    out.push_bytes(value)
+}
+
+priv fn sample() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(9)
+    put(mut b, 1, [0x48, 0xA9, 0x8A, 0x10, 0x22, 0x01])
+    put(mut b, 5, std.bytes.of_str("office-gw"))
+    put(mut b, 7, std.bytes.of_str("7.16.2 (stable)"))
+    put(mut b, 10, [0x10, 0x0E, 0, 0])
+    put(mut b, 12, std.bytes.of_str("RB5009UG+S+"))
+    put(mut b, 99, [1, 2, 3])
+    put(mut b, 17, [192, 168, 88, 1])
+    b
+}
+
+test "an announcement is read and unknown fields are skipped" {
+    let .Some(n) = read_announcement(sample().view_of()) else { assert false; return }
+    assert n.name == "office-gw"
+    assert n.mac == "48:A9:8A:10:22:01"
+    assert n.address == "192.168.88.1"
+    assert n.board == "RB5009UG+S+"
+    assert n.uptime == 3600
+}
+
+test "probes, cut packets and noise are ignored" {
+    assert read_announcement(probe()) is .None
+    assert read_announcement([]) is .None
+    let whole = sample()
+    let n = whole.len()
+    for cut in 0..n {
+        // Must never trap, whatever the length.
+        let _ = read_announcement(whole.view_of()[..cut])
+    }
+    assert read_announcement(whole.view_of()[..n - 2]) is .None
+}
+
+test "names from the network cannot carry control characters" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(1)
+    put(mut b, 1, [1, 2, 3, 4, 5, 6])
+    put(mut b, 5, [65, 10, 27, 66])
+    let .Some(n) = read_announcement(b.view_of()) else { assert false; return }
+    assert n.name == "AB"
+}

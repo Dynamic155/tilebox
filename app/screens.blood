@@ -40,7 +40,7 @@ pub struct Field {
 }
 
 @derive(Copy, Eq)
-pub enum Body { Launcher, Overview, Table, Log, Command }
+pub enum Body { Launcher, Overview, Table, Log, Command, Menus }
 
 pub struct Screen {
     pub title: str
@@ -58,6 +58,12 @@ pub struct Screen {
     pub can_toggle: bool = false
     pub ordered: bool = false
     pub refresh_ms: u64 = 3000
+    /// Built from what the router says about the menu, not written by hand.
+    pub found: bool = false
+    /// The arguments of `set`, when they differ from `fields`.
+    pub edit_fields: Vec<Field> = []
+    /// The menu holds one set of settings, not a list.
+    pub settings: bool = false
 }
 
 pub const LAUNCHER: u64 = 0
@@ -72,11 +78,12 @@ pub const NAT: u64 = 8
 pub const LISTS: u64 = 9
 pub const LOG: u64 = 10
 pub const COMMAND: u64 = 11
+pub const MENUS: u64 = 12
 /// Menus that feed the overview and have no screen of their own.
-pub const IDENTITY: u64 = 12
-pub const RESOURCE: u64 = 13
+pub const IDENTITY: u64 = 13
+pub const RESOURCE: u64 = 14
 /// Screens from here on are not offered to the user.
-pub const SHOWN: u64 = 12
+pub const SHOWN: u64 = 13
 
 priv fn note() -> Field { Field { key: "comment", label: "Comment", hint: "What is this for?" } }
 
@@ -241,15 +248,61 @@ pub fn screens() -> Vec<Screen> {
         }
         Screen { title: "Log", about: "What the router has been doing", icon: "log", group: "Tools", path: "/log", body: .Log, refresh_ms: 2000 }
         Screen { title: "Commands", about: "Type any RouterOS command", icon: "terminal", group: "Tools", body: .Command }
+        Screen { title: "All menus", about: "Everything else this router can do", icon: "space", group: "Tools", body: .Menus }
         Screen { title: "Identity", about: "", icon: "log", path: "/system/identity", refresh_ms: 15_000 }
         Screen { title: "Resources", about: "", icon: "log", path: "/system/resource", refresh_ms: 2000 }
     ]
 }
 
+priv const NOT_FIELDS: [str; 12] = [
+    "numbers", ".id", "place-before", "copy-from", "where", "as-value", "proplist", "without-paging", "value-name", "do", "from", "append"
+]
+
+/// A form field for the argument called `name`.
+pub fn field_for(name: str) -> Option<Field> {
+    if tilebox.ros.listed(NOT_FIELDS, name) { return .None }
+    let input: Input = if name == "interface" || name.ends_with("-interface") {
+        .Interface
+    } else if name == "disabled" {
+        .Choice(["", "yes", "no"])
+    } else {
+        .Text
+    }
+    .Some(Field { key: name.clone(), label: tilebox.ros.pretty(name), input })
+}
+
+priv const FIRST: [str; 14] = [
+    "name", "list", "chain", "action", "address", "dst-address", "interface", "gateway", "target", "user", "identity", "host-name", "mac-address", "type"
+]
+priv const FLAGS: [str; 5] = [".id", "disabled", "dynamic", "invalid", ".nextid"]
+priv const COUNTERS: [str; 10] = ["bytes", "rx-byte", "tx-byte", "rx", "tx", "size", "bytes-in", "bytes-out", "orig-bytes", "repl-bytes"]
+
+/// Columns for a menu nobody described: names first, then the router's own order.
+pub fn columns_for(rows: Vec<tilebox.ros.Record>) -> Vec<Column> {
+    let keys: Vec<str> = []
+    let some = std.num.min(rows.len(), 40)
+    for i in 0..some { for q in rows[i].pairs { if !keys.contains(q.key) && !tilebox.ros.listed(FLAGS, q.key) { keys.push(q.key.clone()) } } }
+    let order: Vec<str> = []
+    for w in FIRST { if keys.contains(w) { order.push(w.clone()) } }
+    if keys.contains("comment") { order.push("comment") }
+    for k in keys { if !order.contains(k) { order.push(k.clone()) } }
+    let out: Vec<Column> = []
+    for k in order {
+        if out.len() == 14 { break }
+        let most = tilebox.ros.pretty(k).len()
+        for i in 0..some { most = std.num.max(most, rows[i].get(k).len()) }
+        let look: Look = if tilebox.ros.listed(COUNTERS, k) { .Size } else if k.ends_with("address") { .Mono } else { .Plain }
+        let wide = std.num.clamp(most.to_f32() * 7.6 + 6.0, 56.0, 220.0)
+        let n = out.len()
+        out.push(Column { key: k.clone(), label: tilebox.ros.pretty(k), width: if look is .Size { 80.0 } else { wide }, look, rank: if n < 2 { 0 } else { std.num.min((n / 2).to_u32(), 9) } })
+    }
+    out
+}
+
 /// The menus that must be read while `screen` is visible.
 pub fn feeds(screen: u64) -> Vec<u64> {
     if screen == OVERVIEW { return [RESOURCE, INTERFACES, LOG] }
-    if screen == LAUNCHER || screen == COMMAND { return [] }
+    if screen == LAUNCHER || screen == COMMAND || screen == MENUS { return [] }
     [screen]
 }
 
@@ -277,7 +330,8 @@ pub fn cell(r: tilebox.ros.Record, key: str) -> str {
         if !port.is_empty() { out.push(":$port") }
         return out
     }
-    r.get(key)
+    let v = r.get(key)
+    if !v.is_empty() && secret_key(key) { "(hidden)" } else { v }
 }
 
 /// `1536` as `1.5 KB`.

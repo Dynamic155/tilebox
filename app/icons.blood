@@ -25,6 +25,10 @@ priv fn strokes(name: str) -> str {
         "power" => "8288 5434 3438 385d 5dbd bdd8 d8d4 d4b4"
         "even" => "36d6 3ada"
         "space" => "3373 7377 7737 3733 93d3 d3d7 d797 9793 39d9 d9dd dd3d 3d39"
+        "undo" => "3774 377a 37b7 b7d9 d9db dbbd bd6d"
+        "redo" => "d794 d79a d757 5739 393b 3b5d 5dad"
+        "folder" => "2464 6486 86d6 d6dc dc2c 2c24"
+        "info" => "3373 73d3 d3dd dd3d 3d33 878b 8586"
         "theme" => "8333 3335 353b 3b8d 8ddb dbd5 d583 838d"
         _ => "8888"
     }

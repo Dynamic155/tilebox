@@ -1,0 +1,91 @@
+/// The common RouterOS menus. RouterOS 7 lists its own, so this serves search and RouterOS 6.
+namespace tilebox.ros
+
+priv const MENUS: str = """
+    /interface /interface/bridge /interface/bridge/port /interface/bridge/vlan /interface/bridge/host /interface/bridge/settings
+    /interface/bonding /interface/ethernet /interface/ethernet/switch /interface/ethernet/switch/port /interface/ethernet/poe
+    /interface/vlan /interface/vrrp /interface/veth /interface/list /interface/list/member /interface/eoip /interface/gre /interface/ipip
+    /interface/vxlan /interface/macvlan /interface/lte /interface/lte/apn /interface/wireguard /interface/wireguard/peers
+    /interface/pppoe-client /interface/pppoe-server/server /interface/l2tp-client /interface/l2tp-server/server /interface/sstp-client
+    /interface/sstp-server/server /interface/pptp-client /interface/pptp-server/server /interface/ovpn-client /interface/ovpn-server/server
+    /interface/wifi /interface/wifi/registration-table /interface/wifi/security /interface/wifi/configuration /interface/wifi/access-list
+    /interface/wireless /interface/wireless/registration-table /interface/wireless/security-profiles /interface/wireless/access-list
+    /ip/address /ip/arp /ip/cloud /ip/dhcp-client /ip/dhcp-relay /ip/dhcp-server /ip/dhcp-server/lease /ip/dhcp-server/network /ip/dhcp-server/option
+    /ip/dns /ip/dns/static /ip/dns/cache /ip/firewall/filter /ip/firewall/nat /ip/firewall/mangle /ip/firewall/raw /ip/firewall/address-list
+    /ip/firewall/connection /ip/firewall/connection/tracking /ip/firewall/layer7-protocol /ip/firewall/service-port
+    /ip/hotspot /ip/hotspot/user /ip/hotspot/user/profile /ip/hotspot/profile /ip/hotspot/active /ip/hotspot/host /ip/hotspot/ip-binding /ip/hotspot/walled-garden
+    /ip/ipsec/peer /ip/ipsec/identity /ip/ipsec/policy /ip/ipsec/profile /ip/ipsec/proposal /ip/ipsec/active-peers /ip/ipsec/installed-sa
+    /ip/kid-control /ip/neighbor /ip/neighbor/discovery-settings /ip/pool /ip/pool/used /ip/proxy /ip/route /ip/service /ip/settings /ip/smb /ip/socks /ip/ssh
+    /ip/traffic-flow /ip/traffic-flow/target /ip/upnp /ip/vrf
+    /ipv6/address /ipv6/dhcp-client /ipv6/dhcp-server /ipv6/firewall/filter /ipv6/firewall/nat /ipv6/firewall/mangle /ipv6/firewall/address-list
+    /ipv6/nd /ipv6/nd/prefix /ipv6/neighbor /ipv6/pool /ipv6/route /ipv6/settings
+    /caps-man/manager /caps-man/interface /caps-man/configuration /caps-man/registration-table /caps-man/provisioning
+    /certificate /container /container/mounts /container/envs /disk /file /log
+    /mpls/ldp /mpls/interface /mpls/forwarding-table /port /ppp/profile /ppp/secret /ppp/active /ppp/aaa
+    /queue/simple /queue/tree /queue/type /queue/interface /radius /radius/incoming
+    /routing/bgp/connection /routing/bgp/template /routing/bgp/session /routing/bfd/session /routing/filter/rule /routing/id
+    /routing/ospf/instance /routing/ospf/area /routing/ospf/interface-template /routing/ospf/neighbor /routing/rip/instance /routing/rule /routing/table
+    /snmp /snmp/community
+    /system/clock /system/health /system/history /system/identity /system/leds /system/license /system/logging /system/logging/action /system/note
+    /system/ntp/client /system/ntp/server /system/package /system/package/update /system/resource /system/resource/cpu /system/routerboard
+    /system/routerboard/settings /system/scheduler /system/script /system/script/environment /system/script/job /system/ups /system/watchdog
+    /tool/bandwidth-server /tool/e-mail /tool/graphing/interface /tool/graphing/resource /tool/mac-server /tool/mac-server/mac-winbox /tool/netwatch
+    /tool/romon /tool/sms /tool/sniffer /tool/traffic-monitor
+    /user /user/group /user/active /user/ssh-keys /zerotier /zerotier/interface
+    """
+
+pub fn menus() -> Vec<str> {
+    let out: Vec<str> = []
+    for row in MENUS.lines() {
+        for word in row.split(" ") { if word.starts_with("/") { out.push(word.clone()) } }
+    }
+    out
+}
+
+priv const UPPER: [str; 48] = [
+    "ip", "ipv6", "mac", "dns", "dhcp", "nat", "vlan", "mtu", "ttl", "arp", "ntp", "snmp", "bgp", "ospf", "rip", "bfd", "mpls", "ldp", "vrf", "ppp"
+    "pppoe", "l2tp", "sstp", "pptp", "ovpn", "gre", "ipip", "eoip", "lte", "poe", "ups", "aaa", "ssh", "smb", "nd", "tcp", "udp", "id", "cpu", "rx"
+    "tx", "l2", "l3", "url", "vrrp", "vxlan", "apn", "sms"
+]
+
+pub fn listed(all: [str], word: str) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}
+
+/// `rx-byte` as `RX byte`.
+pub fn pretty(word: str) -> str {
+    let out = ""
+    for part in word.split("-") {
+        if !out.is_empty() { out.push(" ") }
+        if listed(UPPER, part) {
+            for c in part.chars() {
+                let u: u32 = c
+                let up: u8 = if u >= 97 && u <= 122 { (u - 32).to_u8() } else { u.to_u8() }
+                out.push(std.text.from_utf8_lossy([up]))
+            }
+        } else if out.is_empty() && !part.is_empty() && part.byte(0) >= 'a' && part.byte(0) <= 'z' {
+            out.push(std.text.from_utf8_lossy([part.byte(0) - 32]))
+            out.push(part[1..])
+        } else {
+            out.push(part)
+        }
+    }
+    out
+}
+
+/// `/interface/bridge/port` as `Bridge port`, and `/ip/pool` as `IP pool`.
+pub fn title_of(path: str) -> str {
+    let parts: Vec<str> = []
+    for p in path.split("/") { if !p.is_empty() { parts.push(p.clone()) } }
+    let n = parts.len()
+    if n == 0 { return "All menus" }
+    if n == 1 { return pretty(parts[0]) }
+    let last = pretty(parts[n - 1])
+    let head = pretty(parts[n - 2])
+    if last.byte(0) >= 'A' && last.byte(0) <= 'Z' && !listed(UPPER, parts[n - 1].split("-")[0]) {
+        "$head ${std.text.ascii_lower_str(last)}"
+    } else {
+        "$head $last"
+    }
+}

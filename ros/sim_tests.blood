@@ -90,3 +90,48 @@ test "prefixes parse strictly" {
     assert parse_prefix("1.2.3/24") is .None
     assert parse_prefix("") is .None
 }
+
+test "the router describes its own menus and arguments" {
+    let t = signed_in()?
+    let names: Vec<str> = []
+    for e in t.ask(["/console/inspect", "=request=child", "=path=ip,dns"])? {
+        if e is .Row { rec, .. } { names.push("${rec.get("node-type")}:${rec.get("name")}") }
+    }
+    assert names.contains("dir:static")
+    assert names.contains("cmd:set")
+    assert !names.contains("cmd:add")
+    let args: Vec<str> = []
+    for e in t.ask(["/console/inspect", "=request=child", "=path=ip,pool,add"])? { if e is .Row { rec, .. } { args.push(rec.get("name")) } }
+    assert args.contains("ranges")
+}
+
+test "ping answers until it is cancelled" {
+    let t = signed_in()?
+    let first = t.ask(["/ping", "=address=1.1.1.1"])?
+    assert first.len() == 1
+    let tag = first[0]
+    let .Row { tag: id, .. } = tag else { assert false; return }
+    t.sim.advance(2000)
+    let more = t.ask(["/cancel", "=tag=$id"])?
+    assert trap_text(more) == "interrupted"
+    t.sim.advance(5000)
+    assert t.ask(["/system/identity/print"])?.len() == 2
+}
+
+test "undo and redo walk through changes" {
+    let t = signed_in()?
+    assert trap_text(t.ask(["/undo"])?) == "nothing to undo"
+    let _ = t.ask(["/ip/pool/add", "=name=x", "=ranges=1.1.1.1-1.1.1.2"])?
+    let _ = t.ask(["/undo"])?
+    assert t.ask(["/ip/pool/print"])?.len() == 4
+    let _ = t.ask(["/redo"])?
+    assert t.ask(["/ip/pool/print"])?.len() == 5
+}
+
+test "menu names read naturally" {
+    assert title_of("/interface/bridge/port") == "Bridge port"
+    assert title_of("/ip/pool") == "IP pool"
+    assert title_of("/ip/dns") == "IP DNS"
+    assert pretty("rx-byte") == "RX byte"
+    assert menus().len() > 150
+}

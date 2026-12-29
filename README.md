@@ -12,11 +12,29 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 
 ## What it does
 
-- **Screens:** overview, interfaces with live traffic, addresses, routes, DHCP leases and servers, firewall rules, NAT, address lists, log, and a command pane.
-- **Editing:** add, edit, enable, disable, reorder and remove entries. Only the fields you change are sent. Removing always asks first.
+- **Finds routers for you.** Devices on your network appear on the sign-in screen, using the same discovery as WinBox. Click one and type the password.
+- **Every menu.** The common screens are hand-made: overview, interfaces with live traffic, addresses, routes, DHCP, firewall, NAT, address lists and log. **All menus** opens the rest. On RouterOS 7, TileBox asks the router what it can do and builds the tables and forms from the answer. RouterOS 6 gets a built-in list of common menus.
+- **Every command.** Ping, traceroute, torch, backup, reboot and the others get a form, and live output with a Stop button. You can also type commands.
+- **Editing:** add, edit, enable, disable, reorder and remove entries. Only the fields you change are sent. Removing always asks first, and Undo and Redo use the router's own history.
 - **Tiling:** drag a pane by its title to an edge to dock it, or to the middle to swap. Drag the gaps to resize. Four workspaces keep separate layouts.
 - **Ctrl K** opens or runs anything by name.
-- **Recent routers** are remembered. Passwords never are.
+- **Recent routers** are remembered. Passwords never are, and stored secrets are hidden on screen.
+
+![Nearby routers on the sign-in screen](docs/signin.png)
+![The menu browser with screens built from the router](docs/menus.png)
+
+### What WinBox does that TileBox does not
+
+- Connect by MAC address. The API needs an IP address.
+- Safe Mode. RouterOS does not document it for the API. Newer versions list a `safe-mode` menu, but it has not been tested here.
+- Drag files to and from the router.
+- Connect to several routers in one window. You can open TileBox more than once.
+
+### If no routers appear
+
+- WinBox and TileBox cannot both search at once. Close WinBox.
+- Allow TileBox through Windows Firewall when it asks.
+- Discovery does not cross routers or most VPNs. Type the address instead.
 
 ![Six panes](docs/many.png)
 ![Firewall](docs/firewall.png)

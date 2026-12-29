@@ -270,3 +270,199 @@ test "sizes and rates read naturally" {
     assert size_text(12) == "12 B"
     assert rate_text(12_400_000) == "12.4 Mbps"
 }
+
+priv fn turns(mut a: App, n: u64) { for _i in 0..n { a.pump_demo() } }
+
+priv fn screen_named(a: App, path: str) -> u64 {
+    for i in 0..a.screens.len() { if a.screens[i].path == path { return i } }
+    0
+}
+
+test "a menu nobody described gets a table and forms from the router" {
+    let a = online()
+    a.update(.OpenMenu("/ip/pool"))
+    turns(mut a, 4)
+    let s = screen_named(a, "/ip/pool")
+    assert a.screens[s].found
+    assert a.screens[s].title == "IP pool"
+    assert a.feeds[s].rows.len() == 3
+    assert a.screens[s].columns[0].key == "name"
+    assert a.screens[s].can_add
+    a.update(.Add(pane_of(a, s)))
+    let .Some(f) = a.sheet else { assert false; return }
+    assert f.fields[0].key == "name"
+    a.update(.FormValue(0, "pool-lab"))
+    a.update(.FormValue(1, "10.5.0.10-10.5.0.99"))
+    a.update(.FormSave)
+    turns(mut a, 2)
+    assert a.sheet is .None
+    assert a.feeds[s].rows.len() == 4
+}
+
+test "a menu with one set of settings can be changed" {
+    let a = online()
+    a.update(.OpenMenu("/system/clock"))
+    turns(mut a, 4)
+    let s = screen_named(a, "/system/clock")
+    assert a.screens[s].settings
+    assert !a.screens[s].can_add
+    a.update(.EditSettings(pane_of(a, s)))
+    let .Some(f) = a.sheet else { assert false; return }
+    let at: u64 = 0
+    for i in 0..f.fields.len() { if f.fields[i].key == "time-zone-name" { at = i } }
+    a.update(.FormValue(at, "UTC"))
+    a.update(.FormSave)
+    let sent = std.text.from_utf8_lossy(a.client.tx.view_of())
+    assert sent.contains("/system/clock/set")
+    assert !sent.contains(".id")
+    assert !sent.contains("=date=")
+    turns(mut a, 2)
+    assert a.feeds[s].rows[0].get("time-zone-name") == "UTC"
+}
+
+test "the browser walks folders and opens menus" {
+    let a = online()
+    a.update(.Do(.Open(MENUS)))
+    let pane = pane_of(a, MENUS)
+    turns(mut a, 2)
+    let .Some(root) = a.branch_at("") else { assert false; return }
+    assert a.branches[root].has("dir", "ip")
+    a.update(.Enter(pane, "/ip"))
+    turns(mut a, 1)
+    let .Some(p) = a.pane_at(pane) else { assert false; return }
+    assert a.panes[p].at == "/ip"
+    a.update(.Enter(pane, "/ip/arp"))
+    turns(mut a, 2)
+    assert screen_named(a, "/ip/arp") > 0
+    // A menu with settings and menus below it stays in the browser and offers both.
+    a.update(.Enter(pane, "/ip/dns"))
+    turns(mut a, 1)
+    assert a.panes[p].at == "/ip/dns"
+}
+
+test "a router that cannot describe itself gets the built-in menus" {
+    let a = online()
+    a.client.tx.clear()
+    a.update(.Enter(a.spaces[0].focus, "/ip"))
+    let tag = a.pending[a.pending.len() - 1].tag
+    let wire = std.bytes.Bytes.new()
+    tilebox.ros.push_sentence(mut wire, ["!trap", "=message=no such command prefix", ".tag=$tag"])
+    a.received(wire.view_of())
+    let .Some(b) = a.branch_at("/ip") else { assert false; return }
+    assert a.branches[b].guessed
+    assert a.branches[b].has("dir", "firewall")
+}
+
+test "ping streams into the command pane and stops when asked" {
+    let a = online()
+    a.update(.Do(.Tool(0)))
+    turns(mut a, 1)
+    let .Some(s) = a.sheet else { assert false; return }
+    assert s.purpose is .Run
+    assert s.fields[0].key == "address"
+    a.update(.FormValue(0, "1.1.1.1"))
+    a.update(.FormSave)
+    settle(mut a)
+    let .Some(p) = a.pane_at(pane_of(a, COMMAND)) else { assert false; return }
+    // The demo keeps its own command pane in another workspace, so take the focused one.
+    let .Some(q) = a.pane_at(a.spaces[a.space].focus) else { assert false; return }
+    assert p <= a.panes.len()
+    assert a.panes[q].running is .Some(_)
+    assert a.panes[q].output.len() > 2
+    assert !a.is_waiting() || a.pending.len() > 1
+    a.update(.StopRun(a.panes[q].id))
+    turns(mut a, 1)
+    assert a.panes[q].running is .None
+    assert a.panes[q].output[a.panes[q].output.len() - 1].text == "Stopped"
+}
+
+test "undo brings a removed rule back" {
+    let a = online()
+    go(mut a, 2)
+    a.update(.AskRemove(pane_of(a, NAT), row_id(a, NAT, 0)))
+    a.update(.Remove)
+    turns(mut a, 2)
+    assert a.feeds[NAT].rows.len() == 2
+    a.update(.Do(.Undo))
+    turns(mut a, 2)
+    assert a.feeds[NAT].rows.len() == 3
+}
+
+test "passwords in commands are not shown or remembered" {
+    assert masked("/user add name=x password=hunter2") == "/user add name=x password=(hidden)"
+    assert cell(tilebox.ros.rec("name=vpn|private-key=abc"), "private-key") == "(hidden)"
+    assert masked("/ip address print") == "/ip address print"
+    let a = online()
+    go(mut a, 3)
+    let pane = a.spaces[3].focus
+    a.update(.CommandText(pane, "/user add name=x password=hunter2 group=full"))
+    a.update(.CommandRun(pane))
+    let .Some(p) = a.pane_at(pane) else { assert false; return }
+    assert a.panes[p].history.is_empty()
+    for l in a.panes[p].output { assert !l.text.contains("hunter2") }
+}
+
+test "a nearby router fills in the form, and one without an address explains itself" {
+    let a = App.start()
+    a.near = [
+        tilebox.ros.Neighbor { name: "gw", address: "10.0.0.1", mac: "AA" }
+        tilebox.ros.Neighbor { name: "new", mac: "BB" }
+    ]
+    a.saved = [Saved { name: "gw", host: "10.0.0.1", port: "9000", user: "netops" }]
+    a.update(.UseNear("AA"))
+    assert a.host == "10.0.0.1"
+    assert a.port == "9000"
+    assert a.user == "netops"
+    a.update(.UseNear("BB"))
+    assert a.host == "10.0.0.1"
+    assert a.problem.contains("no IP address")
+}
+
+test "a nearby router that goes quiet is dropped" {
+    let a = App.start()
+    a.now = 1000
+    a.near = [tilebox.ros.Neighbor { name: "gw", address: "10.0.0.1", mac: "AA", seen: 1000 }]
+    a.now = 60_000
+    a.update(.Tick)
+    assert a.near.len() == 1
+    a.now = 100_000
+    a.update(.Tick)
+    assert a.near.is_empty()
+}
+
+test "the palette finds menus that have no screen yet" {
+    let a = online()
+    a.update(.Palette)
+    a.update(.PaletteText("wireguard peers"))
+    let all = a.entries()
+    assert all.len() == 1
+    a.update(.PaletteRun)
+    turns(mut a, 3)
+    assert screen_named(a, "/interface/wireguard/peers") > 0
+}
+
+test "suggestions come from the router" {
+    let a = online()
+    a.update(.OpenMenu("/queue/simple"))
+    turns(mut a, 4)
+    a.update(.Add(pane_of(a, screen_named(a, "/queue/simple"))))
+    let .Some(f) = a.sheet else { assert false; return }
+    let at: u64 = 0
+    for i in 0..f.fields.len() { if f.fields[i].key == "target" { at = i } }
+    a.update(.FormHint(at))
+    turns(mut a, 1)
+    let .Some(s) = a.sheet else { assert false; return }
+    assert !s.hinting
+    assert s.hints.contains("vlan30-guest")
+}
+
+test "signing out forgets what belonged to the last router" {
+    let a = online()
+    a.update(.OpenMenu("/ip/pool"))
+    turns(mut a, 3)
+    a.update(.Do(.Disconnect))
+    assert a.phase is .SignedOut
+    assert screen_named(a, "/ip/pool") == 0
+    assert a.branches.is_empty()
+    assert a.panes.is_empty()
+}
