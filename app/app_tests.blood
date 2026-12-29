@@ -1,0 +1,272 @@
+namespace tilebox.app
+
+priv fn online() -> App {
+    let a = App.start()
+    a.now = 1000
+    a.update(.Demo)
+    // One round trip to sign in, one to read the first menus.
+    a.pump_demo()
+    a.pump_demo()
+    a
+}
+
+priv fn settle(mut a: App) {
+    for _i in 0..4u64 { a.now += 4000; a.update(.Tick); a.pump_demo() }
+}
+
+/// The pane showing `screen`.
+priv fn pane_of(a: App, screen: u64) -> u32 {
+    for p in a.panes { if p.screen == screen { return p.id } }
+    0
+}
+
+priv fn row_id(a: App, screen: u64, n: u64) -> str { a.feeds[screen].rows[n].get(".id") }
+
+priv fn go(mut a: App, space: u64) { a.update(.Do(.Go(space))); a.pump_demo() }
+
+test "the demo signs in and reads the visible menus only" {
+    let a = online()
+    assert a.phase is .Online
+    assert a.router_name() == "office-gw"
+    assert a.feeds[INTERFACES].loaded
+    assert a.feeds[LOG].loaded
+    assert !a.feeds[NAT].loaded
+    go(mut a, 2)
+    assert a.feeds[NAT].loaded
+}
+
+test "counters become rates" {
+    let a = online()
+    settle(mut a)
+    let .Some(i) = a.traffic_of("ether1") else { assert false; return }
+    assert a.traffic[i].rx_bps > 0
+    assert a.traffic[i].rx_past.len() >= 3
+}
+
+test "the uplink is the port that mostly receives" {
+    let a = online()
+    let .Some(i) = a.uplink() else { assert false; return }
+    assert a.traffic[i].name == "ether1"
+}
+
+test "adding an address through the form reaches the router" {
+    let a = online()
+    go(mut a, 1)
+    a.update(.Add(pane_of(a, ADDRESSES)))
+    a.update(.FormSave)
+    let .Some(s) = a.sheet else { assert false; return }
+    assert s.problem.contains("address")
+    a.update(.FormValue(0, "10.20.0.1/24"))
+    a.update(.FormPick(1, "bridge"))
+    a.update(.FormSave)
+    a.pump_demo()
+    a.pump_demo()
+    assert a.sheet is .None
+    assert a.feeds[ADDRESSES].rows.len() == 7
+    assert a.toasts.len() == 1
+}
+
+test "a refused change keeps the form open and says why" {
+    let a = online()
+    go(mut a, 1)
+    a.update(.Add(pane_of(a, ADDRESSES)))
+    a.update(.FormValue(0, "10.10.10.1/24"))
+    a.update(.FormPick(1, "bridge"))
+    a.update(.FormSave)
+    a.pump_demo()
+    let .Some(s) = a.sheet else { assert false; return }
+    assert s.problem.contains("already have")
+    assert !s.saving
+}
+
+test "saving sends only what changed and clears emptied fields" {
+    let a = online()
+    go(mut a, 2)
+    let pane = pane_of(a, FILTER)
+    let id = row_id(a, FILTER, 3)
+    a.update(.Edit(pane, id.clone()))
+    // Destination port and in interface.
+    a.update(.FormValue(5, ""))
+    a.update(.FormValue(8, "Changed"))
+    a.update(.FormSave)
+    let sent = std.text.from_utf8_lossy(a.client.tx.view_of())
+    assert sent.contains("/unset")
+    assert sent.contains("=value-name=dst-port")
+    assert sent.contains("=comment=Changed")
+    assert !sent.contains("=chain=")
+    a.pump_demo()
+    a.pump_demo()
+    assert a.sheet is .None
+    let r = a.feeds[FILTER].rows[3]
+    assert !r.has("dst-port")
+    assert r.get("comment") == "Changed"
+    assert r.get("in-interface") == "ether1"
+}
+
+test "nothing is removed without an answer" {
+    let a = online()
+    go(mut a, 2)
+    let pane = pane_of(a, NAT)
+    let id = row_id(a, NAT, 0)
+    a.update(.AskRemove(pane, id.clone()))
+    a.pump_demo()
+    assert a.confirm is .Some(_)
+    a.update(.Back)
+    settle(mut a)
+    assert a.feeds[NAT].rows.len() == 3
+    a.update(.AskRemove(pane, id))
+    a.update(.Remove)
+    a.pump_demo()
+    a.pump_demo()
+    assert a.feeds[NAT].rows.len() == 2
+}
+
+test "rules move one place at a time" {
+    let a = online()
+    go(mut a, 2)
+    let pane = pane_of(a, FILTER)
+    let first = row_id(a, FILTER, 0)
+    let second = row_id(a, FILTER, 1)
+    a.update(.Move(pane, first.clone(), false))
+    a.pump_demo()
+    a.pump_demo()
+    assert row_id(a, FILTER, 0) == second
+    assert row_id(a, FILTER, 1) == first
+    a.update(.Move(pane, first.clone(), true))
+    a.pump_demo()
+    a.pump_demo()
+    assert row_id(a, FILTER, 0) == first
+}
+
+test "entries the router manages cannot be edited" {
+    let a = online()
+    go(mut a, 1)
+    a.update(.Edit(pane_of(a, ADDRESSES), row_id(a, ADDRESSES, 1)))
+    assert a.sheet is .None
+    assert a.toasts.len() == 1
+}
+
+test "filtering and sorting change only the view" {
+    let a = online()
+    go(mut a, 1)
+    let pane = pane_of(a, LEASES)
+    let .Some(p) = a.pane_at(pane) else { assert false; return }
+    a.update(.Filter(pane, "PHONE"))
+    assert a.rows_of(p).len() == 4
+    a.update(.Filter(pane, ""))
+    a.update(.Sort(pane, 0))
+    let rows = a.rows_of(p)
+    assert a.feeds[LEASES].rows[rows[0]].get("host-name") == "Pixel-8"
+    a.update(.Sort(pane, 0))
+    a.update(.Sort(pane, 0))
+    assert a.rows_of(p)[0] == 0
+}
+
+test "panes split, move, zoom and close from the keyboard" {
+    let a = online()
+    let first = a.spaces[0].focus
+    a.update(.Do(.SplitRight))
+    assert a.arrange().tiles.len() == 4
+    let fresh = a.spaces[0].focus
+    assert fresh != first
+    a.update(.FocusSide(.Left))
+    assert a.spaces[0].focus == first
+    a.update(.Do(.Zoom))
+    assert a.arrange().tiles.len() == 1
+    a.update(.Back)
+    a.update(.Close(fresh))
+    assert a.arrange().tiles.len() == 3
+    for _i in 0..3u64 { a.update(.Do(.ClosePane)) }
+    assert a.arrange().tiles.is_empty()
+    a.update(.Do(.Open(ROUTES)))
+    assert a.arrange().tiles.len() == 1
+}
+
+test "opening a screen that is already visible focuses it" {
+    let a = online()
+    a.update(.Do(.Open(LOG)))
+    assert a.arrange().tiles.len() == 3
+    assert a.spaces[0].focus == pane_of(a, LOG)
+}
+
+test "typed commands become API sentences" {
+    let w = command_words("/ip firewall filter print where chain=input disabled=no")
+    assert w.len() == 3
+    assert w[0] == "/ip/firewall/filter/print"
+    assert w[1] == "?chain=input"
+    let q = command_words("/ip address add address=1.2.3.4/24 comment=\"two words\"")
+    assert q[2] == "=comment=two words"
+    assert command_words("   ").is_empty()
+}
+
+test "a failed sign-in returns to the form with a reason" {
+    let a = App.start()
+    a.host = "10.0.0.1"
+    a.password.set("wrong")
+    a.update(.Connect)
+    assert a.dial
+    a.link_up()
+    let sim = tilebox.ros.Sim.office()
+    let back = std.bytes.Bytes.new()
+    sim.receive(a.client.tx.view_of(), mut back)?
+    a.received(back.view_of())
+    assert a.phase is .SignedOut
+    assert a.hang_up
+    assert a.repaint
+    assert a.problem.contains("Sign-in failed")
+    assert a.client.tx.is_empty()
+}
+
+test "a router that never answers times out" {
+    let a = App.start()
+    a.host = "10.0.0.1"
+    a.update(.Connect)
+    a.now += 13_000
+    a.update(.Tick)
+    assert a.phase is .SignedOut
+    assert a.problem.contains("did not answer")
+}
+
+test "saved routers never contain the password" {
+    let a = App.start()
+    a.host = "10.0.0.1"
+    a.password.set("secret-value")
+    a.update(.Connect)
+    a.link_up()
+    let sim = tilebox.ros.Sim.office()
+    sim.password = "secret-value"
+    let back = std.bytes.Bytes.new()
+    sim.receive(a.client.tx.view_of(), mut back)?
+    a.received(back.view_of())
+    assert a.phase is .Online
+    assert a.saved.len() == 1
+    assert !std.json.encode(a.saved).contains("secret-value")
+    assert a.password.value.is_empty()
+}
+
+test "every screen's columns and fields are well formed" {
+    for s in screens() {
+        if !(s.body is .Table) || s.columns.is_empty() { continue }
+        assert s.path.starts_with("/")
+        assert !s.noun.is_empty()
+        let first = false
+        for k in s.columns { if k.rank == 0 { first = true } }
+        assert first
+    }
+}
+
+test "the whole window draws and a click reaches the app" {
+    let a = online()
+    let w = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    let tab = ui.key("root").child("top").child("space2")
+    w.input_with(mut a, .Activate { id: tab }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
+    assert a.space == 2
+}
+
+test "sizes and rates read naturally" {
+    assert size_text(1536) == "1.5 KB"
+    assert size_text(12) == "12 B"
+    assert rate_text(12_400_000) == "12.4 Mbps"
+}

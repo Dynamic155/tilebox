@@ -1,0 +1,36 @@
+/// A simulated router on 127.0.0.1:8728 for trying the network code: `router [PASSWORD] [PORT]`.
+/// It serves one client at a time.
+namespace tilebox.router
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let port = if args.len() > 1 { (std.num.parse_u64(args[1]) ?? 8728).to_u16() } else { 8728 }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.eprintln("Simulated router on 127.0.0.1:$port, user admin")
+        let sim = tilebox.ros.Sim.office()
+        if !args.is_empty() { sim.password = args[0].clone() }
+        while true {
+            let fd = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Stdio.eprintln("client connected")
+            sim.sign_out()
+            let last = std.sys.Clock.now()
+            while true {
+                let got = std.bytes.Bytes.new()
+                let n = std.sys.Net.recv_upto(fd, mut got, 65_536) catch { std.sys.IoError { .. } => 0 }
+                if n == 0 { break }
+                let now = std.sys.Clock.now()
+                sim.advance((now - last) / 1_000_000)
+                last = now
+                let back = std.bytes.Bytes.new()
+                let bad = false
+                sim.receive(got.view_of(), mut back) catch { tilebox.ros.BadWire { .. } => { bad = true } }
+                std.sys.Net.send(fd, back.view_of()) catch { std.sys.IoError { .. } => { bad = true } }
+                if bad { break }
+            }
+            std.sys.Stdio.eprintln("client left")
+        }
+    }
+}

@@ -1,0 +1,268 @@
+/// The tiling engine. A workspace is a tree: each leaf holds a pane and each split divides its
+/// space between two children. Nothing here draws.
+namespace tilebox.tile
+
+@derive(Copy, Eq, Show)
+pub enum Axis { Row, Column }
+
+/// A side of a pane, for splitting, docking and moving focus.
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Right, Above, Below }
+
+@derive(Copy, Eq, Show)
+pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn Area.contains(a: Area, x: f32, y: f32) -> bool {
+    x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h
+}
+
+@derive(Copy, Eq)
+priv enum Node {
+    Free
+    Leaf(u32)
+    Split { axis: Axis, ratio: f32, a: u64, b: u64 }
+}
+
+/// Where a pane goes.
+@derive(Copy, Eq)
+pub struct Tile { pub pane: u32, pub area: Area }
+
+/// The draggable strip between two children. `span` is the space of the split it belongs to.
+@derive(Copy, Eq)
+pub struct Divider { pub node: u64, pub axis: Axis, pub area: Area, pub span: Area }
+
+pub struct Tree { priv nodes: Vec<Node> = [], priv root: Option<u64> = .None }
+
+pub fn Tree.new() -> Tree { Tree {} }
+
+pub const MIN_RATIO: f32 = 0.12
+
+priv fn Tree.put(mut t: Tree, n: Node) -> u64 {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i] is .Free { t.nodes[i] = n; return i }
+    }
+    t.nodes.push(n)
+    t.nodes.len() - 1
+}
+
+priv fn Tree.find(t: Tree, pane: u32) -> Option<u64> {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i] is .Leaf(p) && p == pane { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Tree.parent(t: Tree, child: u64) -> Option<u64> {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i] is .Split { a, b, .. } && (a == child || b == child) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Tree.is_empty(t: Tree) -> bool { t.root is .None }
+pub fn Tree.has(t: Tree, pane: u32) -> bool { t.find(pane) is .Some(_) }
+
+/// The panes from left to right and top to bottom of the tree.
+pub fn Tree.panes(t: Tree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if t.root is .Some(r) { t.collect(r, mut out) }
+    out
+}
+
+priv fn Tree.collect(t: Tree, at: u64, mut out: Vec<u32>) {
+    match t.nodes[at] {
+        .Leaf(p) => out.push(p)
+        .Split { a, b, .. } => { t.collect(a, mut out); t.collect(b, mut out) }
+        .Free => {}
+    }
+}
+
+/// Places `pane` on `side` of `target`, or alone when the tree is empty. Returns false when
+/// `target` is not here or `pane` already is.
+pub fn Tree.insert(mut t: Tree, pane: u32, target: u32, side: Side) -> bool {
+    if t.has(pane) { return false }
+    if t.root is .None {
+        let n = t.put(.Leaf(pane))
+        t.root = .Some(n)
+        return true
+    }
+    let .Some(at) = t.find(target) else { return false }
+    let old = t.put(.Leaf(target))
+    // `at` turns into the split, so its parent needs no change.
+    let fresh = t.put(.Leaf(pane))
+    let axis: Axis = if side is .Left | .Right { .Row } else { .Column }
+    let first = side is .Left | .Above
+    let (a, b): (u64, u64) = if first { (fresh, old) } else { (old, fresh) }
+    t.nodes[at] = Node.Split { axis, ratio: 0.5, a, b }
+    true
+}
+
+/// Splits the pane with the most space, along its longer edge.
+pub fn Tree.insert_auto(mut t: Tree, pane: u32, space: Area) -> bool {
+    let best: Option<Tile> = .None
+    for tile in t.layout(space, 0.0).tiles {
+        let size = tile.area.w * tile.area.h
+        let beats = match best { .Some(b) => size > b.area.w * b.area.h + 0.5, .None => true }
+        if beats { best = .Some(tile) }
+    }
+    match best {
+        .Some(b) => t.insert(pane, b.pane, if b.area.w >= b.area.h { .Right } else { .Below })
+        .None => t.insert(pane, pane, .Right)
+    }
+}
+
+/// Removes `pane`. Its sibling takes over the space.
+pub fn Tree.remove(mut t: Tree, pane: u32) -> bool {
+    let .Some(at) = t.find(pane) else { return false }
+    let up = t.parent(at)
+    t.nodes[at] = .Free
+    let .Some(p) = up else { t.root = .None; return true }
+    if t.nodes[p] is .Split { a, b, .. } {
+        let keep = if a == at { b } else { a }
+        t.nodes[p] = t.nodes[keep]
+        t.nodes[keep] = .Free
+    }
+    true
+}
+
+/// Moves `pane` next to `target`.
+pub fn Tree.dock(mut t: Tree, pane: u32, target: u32, side: Side) -> bool {
+    if pane == target || !t.has(pane) || !t.has(target) { return false }
+    t.remove(pane) && t.insert(pane, target, side)
+}
+
+/// Exchanges two panes without changing the shape of the tree.
+pub fn Tree.swap(mut t: Tree, p: u32, q: u32) -> bool {
+    let .Some(a) = t.find(p) else { return false }
+    let .Some(b) = t.find(q) else { return false }
+    t.nodes[a] = .Leaf(q)
+    t.nodes[b] = .Leaf(p)
+    p != q
+}
+
+pub fn Tree.set_ratio(mut t: Tree, node: u64, ratio: f32) {
+    if node >= t.nodes.len() { return }
+    if t.nodes[node] is .Split { axis, a, b, .. } {
+        let r = if ratio < MIN_RATIO { MIN_RATIO } else if ratio > 1.0 - MIN_RATIO { 1.0 - MIN_RATIO } else { ratio }
+        t.nodes[node] = Node.Split { axis, ratio: r, a, b }
+    }
+}
+
+/// Grows or shrinks `pane` along `axis` by moving the nearest split of that axis above it.
+pub fn Tree.nudge(mut t: Tree, pane: u32, axis: Axis, by: f32) -> bool {
+    let .Some(leaf) = t.find(pane) else { return false }
+    let at = leaf
+    while true {
+        let .Some(p) = t.parent(at) else { return false }
+        if t.nodes[p] is .Split { axis: ax, ratio, a, .. } && ax == axis {
+            t.set_ratio(p, if a == at { ratio + by } else { ratio - by })
+            return true
+        }
+        at = p
+    }
+    false
+}
+
+priv fn Tree.weight(t: Tree, at: u64, axis: Axis) -> f32 {
+    match t.nodes[at] {
+        .Split { axis: ax, a, b, .. } => if ax == axis { t.weight(a, axis) + t.weight(b, axis) } else { 1.0 }
+        _ => 1.0
+    }
+}
+
+/// Gives the panes along each row and column equal space.
+pub fn Tree.balance(mut t: Tree) {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i] is .Split { axis, a, b, .. } {
+            let wa = t.weight(a, axis)
+            let wb = t.weight(b, axis)
+            t.set_ratio(i, wa / (wa + wb))
+        }
+    }
+}
+
+pub struct Layout { pub tiles: Vec<Tile> = [], pub dividers: Vec<Divider> = [] }
+
+/// Fits the tree into `space` with `gap` points between panes.
+pub fn Tree.layout(t: Tree, space: Area, gap: f32) -> Layout {
+    let out = Layout {}
+    if t.root is .Some(r) { t.place(r, space, gap, mut out) }
+    out
+}
+
+priv fn Tree.place(t: Tree, at: u64, s: Area, gap: f32, mut out: Layout) {
+    match t.nodes[at] {
+        .Free => {}
+        .Leaf(pane) => out.tiles.push(Tile { pane, area: s })
+        .Split { axis, ratio, a, b } => {
+            let whole = if axis is .Row { s.w } else { s.h }
+            let room = if whole > gap { whole - gap } else { 0.0 }
+            let one = std.f32.floor(room * ratio)
+            let two = room - one
+            if axis is .Row {
+                out.dividers.push(Divider { node: at, axis, area: Area { x: s.x + one, y: s.y, w: gap, h: s.h }, span: s })
+                t.place(a, Area { x: s.x, y: s.y, w: one, h: s.h }, gap, mut out)
+                t.place(b, Area { x: s.x + one + gap, y: s.y, w: two, h: s.h }, gap, mut out)
+            } else {
+                out.dividers.push(Divider { node: at, axis, area: Area { x: s.x, y: s.y + one, w: s.w, h: gap }, span: s })
+                t.place(a, Area { x: s.x, y: s.y, w: s.w, h: one }, gap, mut out)
+                t.place(b, Area { x: s.x, y: s.y + one + gap, w: s.w, h: two }, gap, mut out)
+            }
+        }
+    }
+}
+
+priv fn overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
+    let lo = if a0 > b0 { a0 } else { b0 }
+    let hi = if a1 < b1 { a1 } else { b1 }
+    if hi > lo { hi - lo } else { 0.0 }
+}
+
+/// The pane beside `pane` on `side`: the nearest one, and among equals the longest shared edge.
+pub fn Layout.neighbor(l: Layout, pane: u32, side: Side) -> Option<u32> {
+    let from: Option<Area> = .None
+    for x in l.tiles { if x.pane == pane { from = .Some(x.area) } }
+    let .Some(f) = from else { return .None }
+    let best: Option<u32> = .None
+    let best_gap: f32 = 1.0e9
+    let best_edge: f32 = 0.0
+    for x in l.tiles {
+        if x.pane == pane { continue }
+        let a = x.area
+        let (away, edge): (f32, f32) = match side {
+            .Left => (f.x - (a.x + a.w), overlap(f.y, f.y + f.h, a.y, a.y + a.h))
+            .Right => (a.x - (f.x + f.w), overlap(f.y, f.y + f.h, a.y, a.y + a.h))
+            .Above => (f.y - (a.y + a.h), overlap(f.x, f.x + f.w, a.x, a.x + a.w))
+            .Below => (a.y - (f.y + f.h), overlap(f.x, f.x + f.w, a.x, a.x + a.w))
+        }
+        if away < 0.0 - 0.5 || edge <= 0.0 { continue }
+        if away < best_gap - 0.5 || (away < best_gap + 0.5 && edge > best_edge) {
+            best = .Some(x.pane)
+            best_gap = away
+            best_edge = edge
+        }
+    }
+    best
+}
+
+/// What dropping a dragged pane at a point does.
+@derive(Copy, Eq, Show)
+pub enum Drop { Swap, Dock(Side) }
+
+/// The pane under the pointer and what a drop there means: the middle swaps, an edge docks.
+pub fn Layout.drop_at(l: Layout, x: f32, y: f32) -> Option<(u32, Drop)> {
+    for t in l.tiles {
+        if !t.area.contains(x, y) { continue }
+        let fx = (x - t.area.x) / t.area.w
+        let fy = (y - t.area.y) / t.area.h
+        let left = fx
+        let right = 1.0 - fx
+        let top = fy
+        let bottom = 1.0 - fy
+        let near = std.num.min(std.num.min(left, right), std.num.min(top, bottom))
+        if near > 0.28 { return .Some((t.pane, .Swap)) }
+        let side: Side = if near == left { .Left } else if near == right { .Right } else if near == top { .Above } else { .Below }
+        return .Some((t.pane, .Dock(side)))
+    }
+    .None
+}

@@ -1,0 +1,92 @@
+namespace tilebox.ros
+
+priv struct Talk { sim: Sim, c: Client }
+
+priv fn Talk.events(mut t: Talk) -> Vec<Event> fails { BadWire } {
+    let back = std.bytes.Bytes.new()
+    let sent = t.c.tx.view_of().to_vec()
+    t.c.tx.clear()
+    t.sim.receive(sent, mut back)?
+    t.c.feed(back.view_of())
+    let out: Vec<Event> = []
+    while true {
+        let got = t.c.next()?
+        let .Some(e) = got else { return out }
+        out.push(e.clone())
+    }
+    out
+}
+
+priv fn Talk.ask(mut t: Talk, words: Vec<str>) -> Vec<Event> fails { BadWire } {
+    let _ = t.c.send(words)
+    t.events()?
+}
+
+priv fn signed_in() -> Talk fails { BadWire } {
+    let t = Talk { sim: Sim.office(), c: Client {} }
+    let _ = t.c.login("admin", "")
+    let _ = t.events()?
+    t
+}
+
+priv fn trap_text(events: Vec<Event>) -> str {
+    for e in events { if e is .Trap { message, .. } { return message.clone() } }
+    ""
+}
+
+test "a wrong password is refused" {
+    let t = Talk { sim: Sim.office(), c: Client {} }
+    let _ = t.c.login("admin", "nope")
+    assert trap_text(t.events()?).contains("invalid user name")
+}
+
+test "nothing can be read before login" {
+    let t = Talk { sim: Sim.office(), c: Client {} }
+    let e = t.ask(["/interface/print"])?
+    assert e.len() == 1
+    assert e[0] is .Fatal(_)
+}
+
+test "an added address is listed with its network" {
+    let t = signed_in()?
+    let added = t.ask(["/ip/address/add", "=address=10.1.2.3/20", "=interface=bridge"])?
+    assert trap_text(added) == ""
+    let rows = t.ask(["/ip/address/print", "?interface=bridge"])?
+    assert rows.len() == 2
+    let .Row { rec, .. } = rows[0] else { assert false; return }
+    assert rec.get("network") == "10.1.0.0"
+}
+
+test "bad input gives the router's own error" {
+    let t = signed_in()?
+    assert trap_text(t.ask(["/ip/address/add", "=address=300.1.1.1/24", "=interface=bridge"])?) == "invalid value for argument address"
+    assert trap_text(t.ask(["/ip/address/add", "=address=10.1.1.1/24", "=interface=nope"])?).contains("interface")
+    assert trap_text(t.ask(["/ip/address/add", "=address=10.10.10.1/24", "=interface=bridge"])?).contains("already have")
+    assert trap_text(t.ask(["/ip/address/remove", "=.id=*FFFF"])?) == "no such item"
+}
+
+test "set, disable, move and remove change the table" {
+    let t = signed_in()?
+    let .Some(at) = t.sim.table("/ip/firewall/filter") else { assert false; return }
+    let first = t.sim.tables[at].rows[0].get(".id")
+    let third = t.sim.tables[at].rows[2].get(".id")
+    let count = t.sim.tables[at].rows.len()
+    let _ = t.ask(["/ip/firewall/filter/set", "=.id=$first", "=comment=changed"])?
+    let _ = t.ask(["/ip/firewall/filter/disable", "=.id=$first"])?
+    assert t.sim.tables[at].rows[0].get("comment") == "changed"
+    assert t.sim.tables[at].rows[0].is_on("disabled")
+    let _ = t.ask(["/ip/firewall/filter/move", "=numbers=$third", "=destination=$first"])?
+    assert t.sim.tables[at].rows[0].get(".id") == third
+    assert t.sim.tables[at].rows.len() == count
+    let _ = t.ask(["/ip/firewall/filter/remove", "=.id=$third"])?
+    assert t.sim.tables[at].rows.len() == count - 1
+}
+
+test "prefixes parse strictly" {
+    let .Some(p) = parse_prefix("172.16.5.9/12") else { assert false; return }
+    assert p.network_text() == "172.16.0.0"
+    assert parse_prefix("1.2.3.4") is .Some(_)
+    assert parse_prefix("1.2.3.4/33") is .None
+    assert parse_prefix("1.2.3/24") is .None
+    assert parse_prefix("") is .None
+}

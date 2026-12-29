@@ -1,0 +1,1075 @@
+/// Application state and everything that changes it. No sockets and no drawing: the main loop moves
+/// bytes between `client` and the network, and the views read this.
+namespace tilebox.app
+
+@derive(Copy, Eq)
+pub enum Phase { SignedOut, Connecting, Online }
+
+/// A router the user connected to before. Passwords are never kept.
+@derive(std.Json, Eq)
+pub struct Saved { pub name: str, pub host: str, pub port: str, pub user: str }
+
+@derive(Copy, Eq)
+pub enum Tone { Quiet, Good, Warn, Bad, Info }
+
+pub struct Line { pub text: str, pub tone: Tone }
+
+pub struct Pane {
+    pub id: u32
+    pub screen: u64
+    pub filter: str = ""
+    pub sort: Option<u64> = .None
+    pub descending: bool = false
+    pub selected: str = ""
+    /// First visible row, as a fraction so that slow scrolling adds up.
+    pub scroll: f32 = 0.0
+    pub input: str = ""
+    pub output: Vec<Line> = []
+    pub history: Vec<str> = []
+}
+
+pub struct Feed {
+    pub rows: Vec<tilebox.ros.Record> = []
+    pub incoming: Vec<tilebox.ros.Record> = []
+    pub loaded: bool = false
+    pub busy: bool = false
+    pub problem: str = ""
+    pub read_at: u64 = 0
+}
+
+/// The measured traffic of one interface.
+pub struct Traffic {
+    pub name: str
+    pub rx: u64 = 0
+    pub tx: u64 = 0
+    pub at: u64 = 0
+    pub rx_bps: u64 = 0
+    pub tx_bps: u64 = 0
+    pub rx_past: Vec<u64> = []
+    pub tx_past: Vec<u64> = []
+}
+
+pub const PAST: u64 = 48
+
+/// The add and edit form.
+pub struct Sheet {
+    pub screen: u64
+    /// Empty when adding.
+    pub id: str = ""
+    pub values: Vec<str> = []
+    pub before: Vec<str> = []
+    pub open: Option<u64> = .None
+    pub problem: str = ""
+    pub saving: bool = false
+}
+
+pub struct Confirm { pub screen: u64, pub id: str, pub label: str }
+
+pub struct Toast { pub text: str, pub tone: Tone, pub until: u64 }
+
+pub struct Workspace { pub name: str, pub tree: tilebox.tile.Tree, pub focus: u32 = 0, pub zoom: bool = false }
+
+@derive(Copy)
+pub struct Drag { pub pane: u32, pub x: f32, pub y: f32 }
+
+priv enum Ask {
+    Login
+    Read(u64)
+    Write { screen: u64, done: str, sheet: bool }
+    Command(u32)
+}
+
+priv struct Pending { tag: u64, ask: Ask }
+
+@derive(Copy, Eq)
+pub enum Action {
+    Open(u64)
+    Go(u64)
+    SplitRight
+    SplitBelow
+    ClosePane
+    Zoom
+    Balance
+    Theme
+    Disconnect
+}
+
+pub enum Msg {
+    Tick
+    Resized(f32, f32)
+    Host(str)
+    Port(str)
+    User(str)
+    Password(ui.FieldChange)
+    Connect
+    Demo
+    Cancel
+    UseSaved(u64)
+    Forget(u64)
+    Do(Action)
+    Focus(u32)
+    Show(u32, u64)
+    Close(u32)
+    Split(u32, tilebox.tile.Side)
+    ZoomPane(u32)
+    FocusSide(tilebox.tile.Side)
+    MoveSide(tilebox.tile.Side)
+    Grow(tilebox.tile.Axis, f32)
+    Ratio(u64, f32)
+    DragPane(u32, f32, f32)
+    DropPane(u32, f32, f32)
+    DragOff
+    Filter(u32, str)
+    Sort(u32, u64)
+    Pick(u32, str)
+    Scroll(u32, f32)
+    Add(u32)
+    Edit(u32, str)
+    Toggle(u32, str)
+    Move(u32, str, bool)
+    AskRemove(u32, str)
+    MakeStatic(u32, str)
+    Remove
+    FormValue(u64, str)
+    FormOpen(u64)
+    FormPick(u64, str)
+    FormSave
+    Back
+    CommandText(u32, str)
+    CommandRun(u32)
+    CommandPast(u32)
+    Palette
+    PaletteText(str)
+    PaletteStep(bool)
+    PaletteRun
+    PaletteAt(u64)
+}
+
+pub struct App {
+    pub screens: Vec<Screen> = tilebox.app.screens()
+    pub phase: Phase = .SignedOut
+    pub light: bool = false
+    pub now: u64 = 0
+    pub w: f32 = 1360.0
+    pub h: f32 = 860.0
+
+    pub host: str = ""
+    pub port: str = "8728"
+    pub user: str = "admin"
+    pub password: ui.TextField = ui.TextField {}
+    pub problem: str = ""
+    pub saved: Vec<Saved> = []
+    /// Set when `saved` must be written to disk.
+    pub save_due: bool = false
+
+    /// Set when the main loop should open a connection, and to close the current one.
+    pub dial: bool = false
+    pub hang_up: bool = false
+    pub client: tilebox.ros.Client = tilebox.ros.Client.new()
+    pub demo: Option<tilebox.ros.Sim> = .None
+    /// Set when the network changed something, because only messages repaint the window by themselves.
+    pub repaint: bool = false
+    priv pending: Vec<Pending> = []
+    priv since: u64 = 0
+    priv ticked: u64 = 0
+
+    pub feeds: Vec<Feed> = []
+    pub traffic: Vec<Traffic> = []
+
+    pub panes: Vec<Pane> = []
+    pub spaces: Vec<Workspace> = []
+    pub space: u64 = 0
+    priv last_pane: u32 = 0
+    pub drag: Option<Drag> = .None
+
+    pub sheet: Option<Sheet> = .None
+    pub confirm: Option<Confirm> = .None
+    pub palette: Option<str> = .None
+    pub palette_at: u64 = 0
+    pub toasts: Vec<Toast> = []
+}
+
+pub const SIDEBAR: f32 = 188.0
+pub const TOPBAR: f32 = 48.0
+pub const GAP: f32 = 8.0
+pub const ROW: f32 = 32.0
+
+pub fn App.start() -> App {
+    let a = App {}
+    for _s in a.screens { a.feeds.push(Feed {}) }
+    a
+}
+
+/// True while the router still owes an answer.
+pub fn App.is_waiting(a: App) -> bool { a.phase is .Connecting || (a.phase is .Online && !a.pending.is_empty()) }
+
+/// The window area that holds panes.
+pub fn App.desk(a: App) -> tilebox.tile.Area {
+    let w = a.w - SIDEBAR - GAP
+    let h = a.h - TOPBAR - GAP
+    tilebox.tile.Area { x: SIDEBAR, y: TOPBAR, w: if w > 100.0 { w } else { 100.0 }, h: if h > 100.0 { h } else { 100.0 } }
+}
+
+/// Where the panes of the current workspace are. A zoomed pane covers the others.
+pub fn App.arrange(a: App) -> tilebox.tile.Layout {
+    if a.spaces.is_empty() { return tilebox.tile.Layout {} }
+    let s = a.spaces[a.space]
+    if s.zoom && s.tree.has(s.focus) {
+        return tilebox.tile.Layout { tiles: [tilebox.tile.Tile { pane: s.focus, area: a.desk() }] }
+    }
+    s.tree.layout(a.desk(), GAP)
+}
+
+pub fn App.pane_at(a: App, id: u32) -> Option<u64> {
+    for i in 0..a.panes.len() { if a.panes[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn App.new_pane(mut a: App, screen: u64) -> u32 {
+    a.last_pane += 1
+    a.panes.push(Pane { id: a.last_pane, screen })
+    a.last_pane
+}
+
+priv fn App.build_spaces(mut a: App) {
+    a.panes.clear()
+    a.spaces.clear()
+    a.space = 0
+
+    let home = tilebox.tile.Tree.new()
+    let over = a.new_pane(OVERVIEW)
+    let faces = a.new_pane(INTERFACES)
+    let log = a.new_pane(LOG)
+    let _ = home.insert(over, over, .Right)
+    let _ = home.insert(faces, over, .Right)
+    let _ = home.insert(log, faces, .Below)
+    a.spaces.push(Workspace { name: "Home", tree: home, focus: over })
+
+    let net = tilebox.tile.Tree.new()
+    let addr = a.new_pane(ADDRESSES)
+    let route = a.new_pane(ROUTES)
+    let lease = a.new_pane(LEASES)
+    let _ = net.insert(addr, addr, .Right)
+    let _ = net.insert(lease, addr, .Right)
+    let _ = net.insert(route, addr, .Below)
+    a.spaces.push(Workspace { name: "Network", tree: net, focus: addr })
+
+    let wall = tilebox.tile.Tree.new()
+    let rules = a.new_pane(FILTER)
+    let nat = a.new_pane(NAT)
+    let lists = a.new_pane(LISTS)
+    let _ = wall.insert(rules, rules, .Right)
+    let _ = wall.insert(nat, rules, .Below)
+    let _ = wall.insert(lists, nat, .Right)
+    a.spaces.push(Workspace { name: "Firewall", tree: wall, focus: rules })
+
+    let lab = tilebox.tile.Tree.new()
+    let cmd = a.new_pane(COMMAND)
+    let _ = lab.insert(cmd, cmd, .Right)
+    a.spaces.push(Workspace { name: "Lab", tree: lab, focus: cmd })
+}
+
+pub fn App.say(mut a: App, text: str, tone: Tone) {
+    if a.toasts.len() >= 4 { let _ = try a.toasts.remove(0) }
+    a.toasts.push(Toast { text: text.clone(), tone, until: a.now + if tone is .Bad { 7000 } else { 3500 } })
+}
+
+// Connection
+
+priv fn App.reset_link(mut a: App) {
+    a.client = tilebox.ros.Client.new()
+    a.pending.clear()
+    a.traffic.clear()
+    for i in 0..a.feeds.len() { a.feeds[i] = Feed {} }
+}
+
+priv fn App.sign_in(mut a: App) {
+    let user = a.user.clone()
+    let pass = a.password.value.clone()
+    let tag = a.client.login(user, pass)
+    a.pending.push(Pending { tag, ask: .Login })
+}
+
+/// The main loop calls this once the socket is connected.
+pub fn App.link_up(mut a: App) { a.sign_in() }
+
+/// The connection failed or ended.
+pub fn App.link_lost(mut a: App, reason: str) {
+    let was = a.phase
+    a.repaint = true
+    a.phase = .SignedOut
+    a.demo = .None
+    a.dial = false
+    a.hang_up = true
+    a.sheet = .None
+    a.confirm = .None
+    a.palette = .None
+    a.drag = .None
+    a.reset_link()
+    if !(was is .SignedOut) { a.problem = reason.clone() }
+}
+
+/// Handles bytes from the router.
+pub fn App.received(mut a: App, bytes: [u8]) {
+    a.client.feed(bytes)
+    a.repaint = true
+    while true {
+        let next: Option<tilebox.ros.Event> = a.client.next() catch {
+            tilebox.ros.BadWire { reason } => {
+                a.link_lost("This does not look like a RouterOS API service ($reason). Check the port.")
+                return
+            }
+        }
+        let .Some(e) = next else { return }
+        a.on_event(e)
+        if a.phase is .SignedOut { return }
+    }
+}
+
+/// Runs the simulated router on whatever is queued, in demo mode.
+pub fn App.pump_demo(mut a: App) {
+    if a.client.tx.is_empty() { return }
+    let back = std.bytes.Bytes.new()
+    let bad = false
+    if a.demo is .Some(sim) {
+        let box = sim.clone_state()
+        let sent = a.client.tx.view_of().to_vec()
+        box.receive(sent, mut back) catch { tilebox.ros.BadWire { .. } => { bad = true } }
+        a.demo = .Some(box)
+    } else {
+        return
+    }
+    a.client.tx.clear()
+    if bad { a.link_lost("The demo router stopped."); return }
+    a.received(back.view_of())
+}
+
+priv fn App.take_pending(mut a: App, tag: u64) -> Option<Ask> {
+    for i in 0..a.pending.len() {
+        if a.pending[i].tag == tag {
+            let p = a.pending.remove(i) catch { NotFound => return .None }
+            return .Some(p.ask.clone())
+        }
+    }
+    .None
+}
+
+priv fn App.ask_of(a: App, tag: u64) -> Option<Ask> {
+    for p in a.pending { if p.tag == tag { return .Some(p.ask.clone()) } }
+    .None
+}
+
+priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
+    match e {
+        .Fatal(text) => a.link_lost(if text.is_empty() { "The router closed the session." } else { "The router closed the session: $text" })
+        .Row { tag, rec } => {
+            match a.ask_of(tag) {
+                .Some(.Read(feed)) => a.feeds[feed].incoming.push(rec.clone())
+                .Some(.Command(pane)) => {
+                    let text = ""
+                    for p in rec.pairs {
+                        if !text.is_empty() { text.push("  ") }
+                        text.push("${p.key}=${p.value}")
+                    }
+                    a.print(pane, text, .Quiet)
+                }
+                _ => {}
+            }
+        }
+        .Trap { tag, message } => {
+            // `!done` with the same tag follows and finds nothing left to finish.
+            match a.take_pending(tag) {
+                .Some(.Login) => a.link_lost("Sign-in failed. Check the user name and password.")
+                .Some(.Read(feed)) => {
+                    a.feeds[feed].busy = false
+                    a.feeds[feed].incoming.clear()
+                    a.feeds[feed].problem = message.clone()
+                }
+                .Some(.Write { sheet, .. }) => {
+                    if sheet && a.sheet is .Some(_) {
+                        a.edit_sheet_problem(message)
+                    } else {
+                        a.say("The router refused: $message", .Bad)
+                    }
+                }
+                .Some(.Command(pane)) => a.print(pane, message, .Bad)
+                .None => {}
+            }
+        }
+        .Done { tag, rec } => {
+            match a.take_pending(tag) {
+                .Some(.Login) => {
+                    // Older routers answer with a challenge that this app does not support.
+                    if rec.has("ret") {
+                        a.link_lost("This router needs RouterOS 6.43 or newer.")
+                        return
+                    }
+                    a.phase = .Online
+                    a.password = ui.TextField {}
+                    a.remember()
+                    a.build_spaces()
+                    a.read(IDENTITY)
+                    a.refresh()
+                }
+                .Some(.Read(feed)) => a.finish_read(feed)
+                .Some(.Write { screen, done, sheet }) => {
+                    a.read(screen)
+                    if done.is_empty() { return }
+                    if sheet && a.sheet is .Some(s) && !s.problem.is_empty() { return }
+                    if sheet { a.sheet = .None }
+                    a.say(done, .Good)
+                }
+                .Some(.Command(pane)) => a.print(pane, if rec.has("ret") { "Done: ${rec.get("ret")}" } else { "Done" }, .Good)
+                .None => {}
+            }
+        }
+    }
+}
+
+priv fn App.edit_sheet_problem(mut a: App, message: str) {
+    if a.sheet is .Some(s) {
+        let next = s.clone()
+        next.problem = message.clone()
+        next.saving = false
+        a.sheet = .Some(next)
+    }
+}
+
+priv fn App.remember(mut a: App) {
+    if a.demo is .Some(_) { return }
+    let entry = Saved { name: a.host.clone(), host: a.host.clone(), port: a.port.clone(), user: a.user.clone() }
+    let kept: Vec<Saved> = [entry.clone()]
+    for s in a.saved {
+        if s.host == entry.host && s.port == entry.port && s.user == entry.user {
+            kept[0].name = s.name.clone()
+        } else if kept.len() < 12 {
+            kept.push(s.clone())
+        }
+    }
+    a.saved = kept
+    a.save_due = true
+}
+
+// Reading
+
+priv fn App.read(mut a: App, feed: u64) {
+    if a.feeds[feed].busy { return }
+    let path = a.screens[feed].path.clone()
+    if path.is_empty() { return }
+    let tag = a.client.send(["$path/print"])
+    a.feeds[feed].busy = true
+    a.feeds[feed].incoming.clear()
+    a.pending.push(Pending { tag, ask: .Read(feed) })
+}
+
+/// Reads every menu that is visible and due.
+priv fn App.refresh(mut a: App) {
+    let due: Vec<u64> = [IDENTITY, INTERFACES]
+    for t in a.arrange().tiles {
+        if a.pane_at(t.pane) is .Some(p) {
+            for f in feeds(a.panes[p].screen) { if !due.contains(f) { due.push(f) } }
+        }
+    }
+    for f in due {
+        let feed = a.feeds[f].read_at
+        if !a.feeds[f].loaded || a.now >= feed + a.screens[f].refresh_ms { a.read(f) }
+    }
+}
+
+priv fn App.finish_read(mut a: App, feed: u64) {
+    a.feeds[feed].rows = std.mem.replace(mut a.feeds[feed].incoming, [])
+    a.feeds[feed].loaded = true
+    a.feeds[feed].busy = false
+    a.feeds[feed].problem = ""
+    a.feeds[feed].read_at = a.now
+    if feed == INTERFACES {
+        a.measure()
+        if a.demo is .None { return }
+    }
+    if feed == IDENTITY && !a.saved.is_empty() && a.demo is .None {
+        let name = a.router_name()
+        if a.saved[0].name != name { a.saved[0].name = name; a.save_due = true }
+    }
+}
+
+pub fn App.router_name(a: App) -> str {
+    let rows = a.feeds[IDENTITY].rows
+    if rows.is_empty() { return a.host.clone() }
+    rows[0].get("name")
+}
+
+/// Turns the interface byte counters into rates.
+priv fn App.measure(mut a: App) {
+    let now = a.now
+    let next: Vec<Traffic> = []
+    for r in a.feeds[INTERFACES].rows {
+        let name = r.get("name")
+        let rx = std.num.parse_u64(r.get("rx-byte")) ?? 0
+        let tx = std.num.parse_u64(r.get("tx-byte")) ?? 0
+        let t = Traffic { name: name.clone(), rx, tx, at: now }
+        for old in a.traffic {
+            if old.name != name { continue }
+            t.rx_past = old.rx_past.clone()
+            t.tx_past = old.tx_past.clone()
+            let span = now - std.num.min(old.at, now)
+            // Counters go backwards when they are reset.
+            if span > 0 && rx >= old.rx && tx >= old.tx {
+                t.rx_bps = (rx - old.rx) * 8000 / span
+                t.tx_bps = (tx - old.tx) * 8000 / span
+                t.rx_past.push(t.rx_bps)
+                t.tx_past.push(t.tx_bps)
+                if t.rx_past.len() > PAST {
+                    let _ = try t.rx_past.remove(0)
+                    let _ = try t.tx_past.remove(0)
+                }
+            }
+        }
+        next.push(t)
+    }
+    a.traffic = next
+}
+
+pub fn App.traffic_of(a: App, name: str) -> Option<u64> {
+    for i in 0..a.traffic.len() { if a.traffic[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn num_or_text(x: str, y: str) -> std.Ordering {
+    let nx = std.num.parse_u64(x) catch { _ => return x.cmp(y) }
+    let ny = std.num.parse_u64(y) catch { _ => return x.cmp(y) }
+    nx.cmp(ny)
+}
+
+/// The indexes of the rows a pane shows, after its filter and sorting.
+pub fn App.rows_of(a: App, p: u64) -> Vec<u64> {
+    let pane = a.panes[p]
+    let rows = a.feeds[pane.screen].rows
+    let want = std.text.ascii_lower_str(pane.filter)
+    let out: Vec<u64> = []
+    for i in 0..rows.len() {
+        if want.is_empty() { out.push(i); continue }
+        for q in rows[i].pairs {
+            if std.text.ascii_lower_str(q.value).contains(want) { out.push(i); break }
+        }
+    }
+    if pane.sort is .Some(c) && c < a.screens[pane.screen].columns.len() {
+        let key = a.screens[pane.screen].columns[c].key.clone()
+        let down = pane.descending
+        out.sort_by { x, y =>
+            let o = num_or_text(cell(rows[x], key), cell(rows[y], key))
+            if down { o.reverse() } else { o }
+        }
+    }
+    out
+}
+
+pub fn App.row_by_id(a: App, screen: u64, id: str) -> Option<u64> {
+    let rows = a.feeds[screen].rows
+    for i in 0..rows.len() { if rows[i].get(".id") == id { return .Some(i) } }
+    .None
+}
+
+/// Whether RouterOS manages this entry itself, so it cannot be edited.
+pub fn is_dynamic(r: tilebox.ros.Record) -> bool { r.is_on("dynamic") }
+
+/// A short name for an entry, for questions and messages.
+pub fn App.label_of(a: App, screen: u64, r: tilebox.ros.Record) -> str {
+    let note = r.get("comment")
+    if !note.is_empty() { return "\"$note\"" }
+    for key in ["name", "address", "dst-address"] {
+        let v = r.get(key)
+        if !v.is_empty() { return v }
+    }
+    "this ${a.screens[screen].noun}"
+}
+
+// Writing
+
+priv fn App.write(mut a: App, screen: u64, words: Vec<str>, done: str, sheet: bool) {
+    let tag = a.client.send(words)
+    a.pending.push(Pending { tag, ask: .Write { screen, done: done.clone(), sheet } })
+}
+
+priv fn App.open_sheet(mut a: App, screen: u64, id: str) {
+    if a.screens[screen].fields.is_empty() { return }
+    let values: Vec<str> = []
+    if a.row_by_id(screen, id) is .Some(i) {
+        for f in a.screens[screen].fields { values.push(a.feeds[screen].rows[i].get(f.key)) }
+    } else {
+        for f in a.screens[screen].fields {
+            let first = match f.input { .Choice(c) => if f.required { c[0].clone() } else { "" }, _ => "" }
+            values.push(first)
+        }
+    }
+    a.sheet = .Some(Sheet { screen, id: id.clone(), before: values.clone(), values })
+}
+
+priv fn App.save_sheet(mut a: App) {
+    let .Some(open) = a.sheet else { return }
+    if open.saving { return }
+    let s = open.clone()
+    let screen = s.screen
+    let words: Vec<str> = []
+    let cleared: Vec<str> = []
+    let adding = s.id.is_empty()
+    for i in 0..s.values.len() {
+        let f = a.screens[screen].fields[i]
+        let value = s.values[i].trim().clone()
+        if f.required && value.is_empty() {
+            a.edit_sheet_problem("Fill in ${std.text.ascii_lower_str(f.label)} first.")
+            return
+        }
+        // Send only what the user changed, so nothing else on the router is touched.
+        if adding && !value.is_empty() { words.push("=${f.key}=$value") }
+        if !adding && value != s.before[i] {
+            // RouterOS refuses an empty address or port: those are cleared with `unset`.
+            if value.is_empty() && f.key != "comment" {
+                cleared.push(f.key.clone())
+            } else {
+                words.push("=${f.key}=$value")
+            }
+        }
+    }
+    if words.is_empty() && cleared.is_empty() { a.sheet = .None; return }
+    let path = a.screens[screen].path.clone()
+    let noun = a.screens[screen].noun.clone()
+    let all: Vec<str> = [if adding { "$path/add" } else { "$path/set" }]
+    if !adding { all.push("=.id=${s.id}") }
+    for w in words { all.push(w.clone()) }
+    let id = s.id.clone()
+    s.saving = true
+    s.problem = ""
+    s.open = .None
+    a.sheet = .Some(s)
+    let done = if adding { "Added the $noun" } else { "Saved the $noun" }
+    // Only the last command carries the message that closes the form.
+    for i in 0..cleared.len() {
+        let last = i + 1 == cleared.len() && words.is_empty()
+        a.write(screen, ["$path/unset", "=.id=$id", "=value-name=${cleared[i]}"], if last { done } else { "" }, true)
+    }
+    if !words.is_empty() { a.write(screen, all, done, true) }
+}
+
+/// Turns a typed command into API words. Accepts `/ip address print`, `/ip/address/print` and
+/// `where key=value`.
+pub fn command_words(line: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let now = ""
+    let quoted = false
+    let any = false
+    for c in line.chars() {
+        let u: u32 = c
+        if u == 34 { quoted = !quoted; any = true; continue }
+        if u == 32 && !quoted {
+            if any { parts.push(now.clone()) }
+            now = ""
+            any = false
+            continue
+        }
+        any = true
+        std.text.push_char(mut now, c)
+    }
+    if any { parts.push(now) }
+    let path = ""
+    let out: Vec<str> = []
+    let asking = false
+    let in_path = true
+    for p in parts {
+        if p == "where" { asking = true; in_path = false; continue }
+        if p.contains("=") {
+            in_path = false
+            out.push(if asking { "?$p" } else { "=$p" })
+        } else if in_path {
+            if !p.starts_with("/") { path.push("/") }
+            path.push(p)
+        } else {
+            out.push(if asking { "?$p" } else { "=$p=" })
+        }
+    }
+    if path.is_empty() || path == "/" { return [] }
+    let all: Vec<str> = [path]
+    for w in out { all.push(w.clone()) }
+    all
+}
+
+priv fn App.print(mut a: App, pane: u32, text: str, tone: Tone) {
+    let .Some(p) = a.pane_at(pane) else { return }
+    if a.panes[p].output.len() >= 500 { let _ = try a.panes[p].output.remove(0) }
+    a.panes[p].output.push(Line { text: text.clone(), tone })
+}
+
+priv fn App.run_command(mut a: App, pane: u32) {
+    let .Some(p) = a.pane_at(pane) else { return }
+    let line = a.panes[p].input.trim().clone()
+    if line.is_empty() { return }
+    a.panes[p].input = ""
+    if line == "clear" { a.panes[p].output.clear(); return }
+    a.panes[p].history.push(line.clone())
+    a.print(pane, "> $line", .Info)
+    let words = command_words(line)
+    if words.is_empty() {
+        a.print(pane, "Start with a menu, such as /ip address print", .Bad)
+        return
+    }
+    if words[0] == "/login" || words[0] == "/quit" {
+        a.print(pane, "Use the Disconnect button to change the session.", .Bad)
+        return
+    }
+    // Commands that keep answering would never finish here.
+    for w in words {
+        if w.starts_with("=follow") || w.starts_with("=interval") || w == "/tool/torch" || w.ends_with("/listen") || w.ends_with("/monitor-traffic") {
+            a.print(pane, "Commands that keep running are not supported yet.", .Bad)
+            return
+        }
+    }
+    let tag = a.client.send(words)
+    a.pending.push(Pending { tag, ask: .Command(pane) })
+}
+
+// Palette
+
+pub struct Entry { pub label: str, pub icon: str, pub action: Action }
+
+/// The palette entries that match what was typed.
+pub fn App.entries(a: App) -> Vec<Entry> {
+    let all: Vec<Entry> = []
+    for i in 1..SHOWN {
+        all.push(Entry { label: "Open ${a.screens[i].title}", icon: a.screens[i].icon.clone(), action: .Open(i) })
+    }
+    for i in 0..a.spaces.len() {
+        all.push(Entry { label: "Go to ${a.spaces[i].name}", icon: "space", action: .Go(i) })
+    }
+    all.push(Entry { label: "Split right", icon: "right", action: .SplitRight })
+    all.push(Entry { label: "Split below", icon: "below", action: .SplitBelow })
+    all.push(Entry { label: "Zoom pane", icon: "zoom", action: .Zoom })
+    all.push(Entry { label: "Even out panes", icon: "even", action: .Balance })
+    all.push(Entry { label: "Close pane", icon: "xmark", action: .ClosePane })
+    all.push(Entry { label: if a.light { "Use dark colours" } else { "Use light colours" }, icon: "theme", action: .Theme })
+    all.push(Entry { label: "Disconnect", icon: "power", action: .Disconnect })
+    let .Some(typed) = a.palette else { return all }
+    let want = std.text.ascii_lower_str(typed.trim())
+    let out: Vec<Entry> = []
+    for e in all { if std.text.ascii_lower_str(e.label).contains(want) { out.push(e.clone()) } }
+    out
+}
+
+priv fn App.open_pane(mut a: App, screen: u64) {
+    if a.spaces.is_empty() { return }
+    // Reuse a pane that already shows it, or an empty one.
+    for id in a.spaces[a.space].tree.panes() {
+        if a.pane_at(id) is .Some(p) {
+            if a.panes[p].screen == screen { a.focus(id); return }
+        }
+    }
+    let cur = a.spaces[a.space].focus
+    if a.pane_at(cur) is .Some(p) && a.panes[p].screen == LAUNCHER {
+        a.panes[p].screen = screen
+        a.refresh()
+        return
+    }
+    let id = a.new_pane(screen)
+    let desk = a.desk()
+    let _ = a.spaces[a.space].tree.insert_auto(id, desk)
+    a.spaces[a.space].zoom = false
+    a.focus(id)
+    a.refresh()
+}
+
+priv fn App.focus(mut a: App, id: u32) {
+    if a.spaces.is_empty() || !a.spaces[a.space].tree.has(id) { return }
+    a.spaces[a.space].focus = id
+}
+
+priv fn App.close(mut a: App, id: u32) {
+    if a.spaces.is_empty() { return }
+    let all = a.arrange()
+    let beside: Option<u32> = .None
+    for side in [tilebox.tile.Side.Left, tilebox.tile.Side.Right, tilebox.tile.Side.Above, tilebox.tile.Side.Below] {
+        if beside is .None { beside = all.neighbor(id, side) }
+    }
+    if !a.spaces[a.space].tree.remove(id) { return }
+    if a.pane_at(id) is .Some(p) { let _ = try a.panes.remove(p) }
+    a.spaces[a.space].zoom = false
+    let rest = a.spaces[a.space].tree.panes()
+    if a.spaces[a.space].focus == id {
+        a.spaces[a.space].focus = match beside { .Some(b) => b, .None => if rest.is_empty() { 0 } else { rest[0] } }
+    }
+}
+
+priv fn App.split(mut a: App, id: u32, side: tilebox.tile.Side) {
+    if a.spaces.is_empty() { return }
+    let fresh = a.new_pane(LAUNCHER)
+    a.spaces[a.space].zoom = false
+    let _ = a.spaces[a.space].tree.insert(fresh, id, side)
+    a.focus(fresh)
+}
+
+priv fn App.act(mut a: App, action: Action) {
+    a.palette = .None
+    if a.spaces.is_empty() { return }
+    let cur = a.spaces[a.space].focus
+    match action {
+        .Open(s) => a.open_pane(s)
+        .Go(s) => { if s < a.spaces.len() { a.space = s; a.refresh() } }
+        .SplitRight => a.split(cur, .Right)
+        .SplitBelow => a.split(cur, .Below)
+        .ClosePane => a.close(cur)
+        .Zoom => { a.spaces[a.space].zoom = !a.spaces[a.space].zoom; a.refresh() }
+        .Balance => a.spaces[a.space].tree.balance()
+        .Theme => a.light = !a.light
+        .Disconnect => { a.link_lost(""); a.problem = "" }
+    }
+}
+
+priv fn App.tick(mut a: App) {
+    let keep: Vec<Toast> = []
+    for t in a.toasts { if t.until > a.now { keep.push(t.clone()) } }
+    if keep.len() != a.toasts.len() { a.toasts = keep }
+    if a.phase is .Connecting && a.now > a.since + 12_000 {
+        a.link_lost("${a.host} did not answer. Check the address, and that the API service is on (IP > Services > api).")
+        return
+    }
+    if a.phase is .Online {
+        if a.demo is .Some(sim) {
+            let next = sim.clone_state()
+            next.advance(std.num.min(a.now - std.num.min(a.ticked, a.now), 1000))
+            a.demo = .Some(next)
+        }
+        a.refresh()
+    }
+    a.ticked = a.now
+}
+
+priv fn port_ok(text: str) -> bool {
+    let n = std.num.parse_u64(text) catch { _ => return false }
+    n > 0 && n < 65_536
+}
+
+/// Applies one message.
+pub fn App.update(mut a: App, msg: Msg) {
+    match msg {
+        .Tick => a.tick()
+        .Resized(w, h) => { a.w = w; a.h = h }
+        .Host(t) => a.host = t.clone()
+        .Port(t) => a.port = t.clone()
+        .User(t) => a.user = t.clone()
+        .Password(c) => { let _ = a.password.apply_change(c) }
+        .Connect => {
+            if !(a.phase is .SignedOut) { return }
+            a.host = a.host.trim().clone()
+            if a.host.is_empty() { a.problem = "Enter the router's address."; return }
+            if !port_ok(a.port) { a.problem = "The port must be a number from 1 to 65535."; return }
+            a.reset_link()
+            a.problem = ""
+            a.phase = .Connecting
+            a.since = a.now
+            a.dial = true
+            a.hang_up = false
+        }
+        .Demo => {
+            if !(a.phase is .SignedOut) { return }
+            a.reset_link()
+            a.problem = ""
+            a.phase = .Connecting
+            a.since = a.now
+            let sim = tilebox.ros.Sim.office()
+            a.demo = .Some(sim)
+            let tag = a.client.login("admin", "")
+            a.pending.push(Pending { tag, ask: .Login })
+        }
+        .Cancel => { a.link_lost(""); a.problem = "" }
+        .UseSaved(i) => {
+            if i < a.saved.len() {
+                a.host = a.saved[i].host.clone()
+                a.port = a.saved[i].port.clone()
+                a.user = a.saved[i].user.clone()
+                a.problem = ""
+            }
+        }
+        .Forget(i) => { let _ = try a.saved.remove(i); a.save_due = true }
+        .Do(action) => a.act(action)
+        .Focus(id) => a.focus(id)
+        .Show(id, screen) => {
+            if a.pane_at(id) is .Some(p) {
+                a.panes[p] = Pane { id, screen }
+                a.focus(id)
+                a.refresh()
+            }
+        }
+        .Close(id) => a.close(id)
+        .Split(id, side) => a.split(id, side)
+        .ZoomPane(id) => { a.focus(id); a.act(.Zoom) }
+        .FocusSide(side) => {
+            if a.spaces.is_empty() { return }
+            if a.arrange().neighbor(a.spaces[a.space].focus, side) is .Some(to) { a.focus(to) }
+        }
+        .MoveSide(side) => {
+            if a.spaces.is_empty() { return }
+            let cur = a.spaces[a.space].focus
+            if a.arrange().neighbor(cur, side) is .Some(to) { let _ = a.spaces[a.space].tree.swap(cur, to) }
+        }
+        .Grow(axis, by) => {
+            if a.spaces.is_empty() { return }
+            let cur = a.spaces[a.space].focus
+            let _ = a.spaces[a.space].tree.nudge(cur, axis, by)
+        }
+        .Ratio(node, r) => { if !a.spaces.is_empty() { a.spaces[a.space].tree.set_ratio(node, r) } }
+        .DragPane(pane, x, y) => { a.focus(pane); a.drag = .Some(Drag { pane, x, y }) }
+        .DropPane(pane, x, y) => {
+            a.drag = .None
+            if a.spaces.is_empty() { return }
+            if a.arrange().drop_at(x, y) is .Some(hit) && hit.0 != pane {
+                match hit.1 {
+                    .Swap => { let _ = a.spaces[a.space].tree.swap(pane, hit.0) }
+                    .Dock(side) => { let _ = a.spaces[a.space].tree.dock(pane, hit.0, side) }
+                }
+            }
+        }
+        .DragOff => a.drag = .None
+        .Filter(id, t) => { if a.pane_at(id) is .Some(p) { a.panes[p].filter = t.clone(); a.panes[p].scroll = 0.0 } }
+        .Sort(id, c) => {
+            if a.pane_at(id) is .Some(p) {
+                a.focus(id)
+                // Up, then down, then the router's own order.
+                if a.panes[p].sort is .Some(old) && old == c {
+                    if a.panes[p].descending { a.panes[p].sort = .None; a.panes[p].descending = false } else { a.panes[p].descending = true }
+                } else {
+                    a.panes[p].sort = .Some(c)
+                    a.panes[p].descending = false
+                }
+            }
+        }
+        .Pick(id, row) => {
+            if a.pane_at(id) is .Some(p) {
+                a.focus(id)
+                a.panes[p].selected = if a.panes[p].selected == row { "" } else { row.clone() }
+            }
+        }
+        .Scroll(id, dy) => {
+            if a.pane_at(id) is .Some(p) {
+                let pane = a.panes[p].scroll + dy / ROW
+                let count = if a.panes[p].screen == COMMAND { a.panes[p].output.len() } else { a.rows_of(p).len() }
+                let most = count.to_f32() - 3.0
+                a.panes[p].scroll = if pane < 0.0 || most < 0.0 { 0.0 } else if pane > most { most } else { pane }
+            }
+        }
+        .Add(id) => { if a.pane_at(id) is .Some(p) { a.focus(id); a.open_sheet(a.panes[p].screen, "") } }
+        .Edit(id, row) => {
+            if a.pane_at(id) is .Some(p) {
+                let screen = a.panes[p].screen
+                a.panes[p].selected = row.clone()
+                if a.row_by_id(screen, row) is .Some(i) {
+                    if is_dynamic(a.feeds[screen].rows[i]) {
+                        a.say("The router manages this ${a.screens[screen].noun}, so it can't be edited.", .Warn)
+                    } else {
+                        a.open_sheet(screen, row)
+                    }
+                }
+            }
+        }
+        .Toggle(id, row) => {
+            if a.pane_at(id) is .Some(p) {
+                let screen = a.panes[p].screen
+                if a.row_by_id(screen, row) is .Some(i) {
+                    let r = a.feeds[screen].rows[i].clone()
+                    let off = r.is_on("disabled")
+                    let label = a.label_of(screen, r)
+                    let verb = if off { "enable" } else { "disable" }
+                    let path = a.screens[screen].path.clone()
+                    a.write(screen, ["$path/$verb", "=.id=$row"], if off { "Enabled $label" } else { "Disabled $label" }, false)
+                }
+            }
+        }
+        .MakeStatic(id, row) => {
+            if a.pane_at(id) is .Some(p) {
+                let screen = a.panes[p].screen
+                a.write(screen, ["${a.screens[screen].path}/make-static", "=.id=$row"], "This device now keeps its address", false)
+            }
+        }
+        .Move(id, row, up) => {
+            if a.pane_at(id) is .Some(p) {
+                let screen = a.panes[p].screen
+                let rows = a.feeds[screen].rows
+                let .Some(i) = a.row_by_id(screen, row) else { return }
+                let path = a.screens[screen].path.clone()
+                if up && i > 0 {
+                    let to = rows[i - 1].get(".id")
+                    a.write(screen, ["$path/move", "=numbers=$row", "=destination=$to"], "Moved up", false)
+                } else if !up && i + 1 < rows.len() {
+                    // Moving the next entry above this one is the same as moving this one down.
+                    let next = rows[i + 1].get(".id")
+                    a.write(screen, ["$path/move", "=numbers=$next", "=destination=$row"], "Moved down", false)
+                }
+            }
+        }
+        .AskRemove(id, row) => {
+            if a.pane_at(id) is .Some(p) {
+                let screen = a.panes[p].screen
+                if a.row_by_id(screen, row) is .Some(i) {
+                    let label = a.label_of(screen, a.feeds[screen].rows[i])
+                    a.confirm = .Some(Confirm { screen, id: row.clone(), label })
+                }
+            }
+        }
+        .Remove => {
+            let .Some(open) = a.confirm else { return }
+            let c = open.clone()
+            a.confirm = .None
+            let path = a.screens[c.screen].path.clone()
+            a.write(c.screen, ["$path/remove", "=.id=${c.id}"], "Removed ${c.label}", false)
+        }
+        .FormValue(i, t) => a.change_sheet(i, t, false)
+        .FormPick(i, t) => a.change_sheet(i, t, true)
+        .FormOpen(i) => {
+            if a.sheet is .Some(s) {
+                let next = s.clone()
+                next.open = if s.open is .Some(o) && o == i { .None } else { .Some(i) }
+                a.sheet = .Some(next)
+            }
+        }
+        .FormSave => a.save_sheet()
+        .Back => {
+            if a.palette is .Some(_) { a.palette = .None; return }
+            if a.confirm is .Some(_) { a.confirm = .None; return }
+            if a.sheet is .Some(_) { a.sheet = .None; return }
+            if a.drag is .Some(_) { a.drag = .None; return }
+            if !a.spaces.is_empty() { a.spaces[a.space].zoom = false }
+        }
+        .CommandText(id, t) => { if a.pane_at(id) is .Some(p) { a.panes[p].input = t.clone() } }
+        .CommandRun(id) => a.run_command(id)
+        .CommandPast(id) => {
+            if a.pane_at(id) is .Some(p) {
+                let n = a.panes[p].history.len()
+                if n > 0 { a.panes[p].input = a.panes[p].history[n - 1].clone() }
+            }
+        }
+        .Palette => {
+            if !(a.phase is .Online) { return }
+            a.palette = if a.palette is .Some(_) { .None } else { .Some("") }
+            a.palette_at = 0
+        }
+        .PaletteText(t) => { a.palette = .Some(t.clone()); a.palette_at = 0 }
+        .PaletteStep(down) => {
+            let n = a.entries().len()
+            if n == 0 { return }
+            a.palette_at = if down { (a.palette_at + 1) % n } else { (a.palette_at + n - 1) % n }
+        }
+        .PaletteRun => a.run_entry(a.palette_at)
+        .PaletteAt(i) => a.run_entry(i)
+    }
+}
+
+priv fn App.run_entry(mut a: App, i: u64) {
+    let all = a.entries()
+    if i < all.len() { a.act(all[i].action) }
+}
+
+priv fn App.change_sheet(mut a: App, i: u64, text: str, picked: bool) {
+    if a.sheet is .Some(s) {
+        let next = s.clone()
+        if i < next.values.len() { next.values[i] = text.clone() }
+        next.problem = ""
+        if picked { next.open = .None }
+        a.sheet = .Some(next)
+    }
+}

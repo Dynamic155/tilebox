@@ -1,0 +1,142 @@
+/// The RouterOS API wire format: words with a length prefix, grouped into sentences that end with
+/// an empty word.
+namespace tilebox.ros
+
+/// Longest word accepted from a router. Anything longer means the peer is not a RouterOS API.
+pub const MAX_WORD: u64 = 4_194_304
+
+/// The bytes received are not RouterOS API sentences.
+pub struct BadWire { pub reason: str }
+
+/// One `key=value` attribute.
+@derive(Eq)
+pub struct Pair { pub key: str, pub value: str }
+
+/// The attributes of one reply or table row, in the order the router sent them.
+@derive(Eq)
+pub struct Record { pub pairs: Vec<Pair> = [] }
+
+/// The value of `key`, or an empty string when the record does not have it.
+pub fn Record.get(r: Record, key: str) -> str {
+    for p in r.pairs {
+        if p.key == key { return p.value.clone() }
+    }
+    ""
+}
+
+pub fn Record.has(r: Record, key: str) -> bool {
+    for p in r.pairs {
+        if p.key == key { return true }
+    }
+    false
+}
+
+/// Replaces the value of `key`, or appends it.
+pub fn Record.put(mut r: Record, key: str, value: str) {
+    for i in 0..r.pairs.len() {
+        if r.pairs[i].key == key {
+            r.pairs[i].value = value.clone()
+            return
+        }
+    }
+    r.pairs.push(Pair { key: key.clone(), value: value.clone() })
+}
+
+/// True for the two spellings RouterOS uses for a set flag.
+pub fn Record.is_on(r: Record, key: str) -> bool {
+    let v = r.get(key)
+    v == "true" || v == "yes"
+}
+
+/// Appends the length prefix for a word of `n` bytes.
+pub fn push_len(mut out: std.bytes.Bytes, n: u64) {
+    if n < 0x80 {
+        out.push_byte(n.to_u8())
+    } else if n < 0x4000 {
+        out.push_byte(((n >> 8) | 0x80).to_u8())
+        out.push_byte(n.to_u8())
+    } else if n < 0x20_0000 {
+        out.push_byte(((n >> 16) | 0xC0).to_u8())
+        out.push_byte((n >> 8).to_u8())
+        out.push_byte(n.to_u8())
+    } else if n < 0x1000_0000 {
+        out.push_byte(((n >> 24) | 0xE0).to_u8())
+        out.push_byte((n >> 16).to_u8())
+        out.push_byte((n >> 8).to_u8())
+        out.push_byte(n.to_u8())
+    } else {
+        out.push_byte(0xF0)
+        out.push_u32_be(n.to_u32())
+    }
+}
+
+/// Appends `words` as one sentence.
+pub fn push_sentence(mut out: std.bytes.Bytes, words: Vec<str>) {
+    for w in words {
+        push_len(mut out, w.len())
+        out.push_str(w)
+    }
+    out.push_byte(0)
+}
+
+/// Collects received bytes and hands back complete sentences.
+pub struct Decoder {
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv at: u64 = 0
+}
+
+pub fn Decoder.feed(mut d: Decoder, bytes: [u8]) { d.buf.push_bytes(bytes) }
+
+@derive(Copy)
+priv struct Prefix { len: u64, size: u64 }
+
+priv fn read_len(b: [u8], at: u64) -> Option<Prefix> fails { BadWire } {
+    if at >= b.len() { return .None }
+    let first = b[at].to_u64()
+    let (size, head): (u64, u64) = if first < 0x80 {
+        (1, first)
+    } else if first < 0xC0 {
+        (2, first & 0x3F)
+    } else if first < 0xE0 {
+        (3, first & 0x1F)
+    } else if first < 0xF0 {
+        (4, first & 0x0F)
+    } else if first == 0xF0 {
+        (5, 0)
+    } else {
+        fail BadWire { reason: "unexpected control byte" }
+    }
+    if at + size > b.len() { return .None }
+    let len = head
+    for i in 1..size { len = (len << 8) | b[at + i].to_u64() }
+    if len > MAX_WORD { fail BadWire { reason: "a word is too long" } }
+    .Some(Prefix { len, size })
+}
+
+/// The next complete sentence, or `.None` until more bytes arrive. Bytes that are not UTF-8 are
+/// replaced, because RouterOS stores comments in whatever encoding the client used.
+pub fn Decoder.next(mut d: Decoder) -> Option<Vec<str>> fails { BadWire } {
+    let words: Vec<str> = []
+    let at = d.at
+    while true {
+        let got = read_len(d.buf.view_of(), at)?
+        let .Some(p) = got else { return .None }
+        let from = at + p.size
+        if from + p.len > d.buf.len() { return .None }
+        at = from + p.len
+        if p.len == 0 {
+            if words.is_empty() { d.at = at; continue }
+            d.at = at
+            // Drop what has been read once it dominates the buffer.
+            if d.at == d.buf.len() || d.at > 65_536 {
+                let rest = d.buf.view_of()[d.at..].to_vec()
+                d.buf.clear()
+                d.buf.push_bytes(rest)
+                d.at = 0
+            }
+            return .Some(words)
+        }
+        words.push(std.text.from_utf8_lossy(d.buf.view_of()[from..at]))
+    }
+    .None
+}

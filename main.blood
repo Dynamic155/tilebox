@@ -1,0 +1,203 @@
+/// TileBox: the window, the socket and the saved routers file.
+namespace tilebox
+
+priv fn shell(a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "TileBox", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }
+        theme: if a.light { .Light } else { .Dark }
+        capacity: 4096
+    })
+    sh.on_change { info => tilebox.app.Msg.Resized(info.w, info.h) }
+    // Quick while an answer is due, slow otherwise, and not at all when there is nothing to wait for.
+    if a.is_waiting() {
+        sh.every("tick", std.time.millis(40), .Tick)
+    } else if a.phase is .Online {
+        sh.every("tick", std.time.millis(250), .Tick)
+    }
+}
+
+priv fn on(mut a: tilebox.app.App, move msg: tilebox.app.Msg, mut cmds: ui.Cmds<tilebox.app.Msg>) {
+    let was = a.palette is .Some(_)
+    a.update(msg)
+    if !was && a.palette is .Some(_) {
+        cmds.focus(ui.key("root").child("palette").child("at").child("card").child("q"))
+    }
+}
+
+/// Where the saved routers live, or `.None` when there is no home directory.
+priv fn settings_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("APPDATA") is .Some(d) { return .Some(std.path.join(d, "TileBox")) }
+    if std.sys.Env.var("HOME") is .Some(d) { return .Some(std.path.join(d, ".config/tilebox")) }
+    .None
+}
+
+priv fn load_saved() -> Vec<tilebox.app.Saved> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = settings_dir() else { return [] }
+    let text = std.sys.Fs.read_text(std.path.join(dir, "routers.json")) ?? "[]"
+    std.json.decode<Vec<tilebox.app.Saved>>(text) ?? []
+}
+
+priv fn store_saved(saved: Vec<tilebox.app.Saved>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = settings_dir() else { return }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "routers.json"), std.json.encode(saved))?
+}
+
+/// The open connection, if there is one.
+priv linear enum Link {
+    Off
+    Opening(std.os.Fd)
+    Open(std.os.Fd)
+}
+
+priv fn drop_link(move l: Link) needs { std.sys.Net } {
+    match move l {
+        .Off => {}
+        .Opening(fd) => std.sys.Net.close_quiet(move fd)
+        .Open(fd) => std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn waiting(e: std.sys.IoError) -> bool {
+    e.kind is .WouldBlock || e.is_interrupted()
+}
+
+/// Starts a connection. Host names are looked up first.
+priv fn dial(mut a: tilebox.app.App) -> Link needs { std.sys.Net, std.sys.Dns } {
+    a.dial = false
+    let port = (std.num.parse_u64(a.port) ?? 8728).to_u16()
+    let found: Vec<std.sys.SocketAddr> = try {
+        [std.sys.SocketAddr.parse_ip(a.host, port)?]
+    } catch {
+        std.Malformed { .. } => try {
+            std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(a.host)?, port)?
+        } catch { _ => [] }
+    }
+    if found.is_empty() {
+        a.link_lost("No router was found at ${a.host}. Check the address.")
+        a.hang_up = false
+        return .Off
+    }
+    try {
+        match move std.sys.Net.connect_start(found[0])? {
+            .Connected { fd } => { a.link_up(); .Open(move fd) }
+            .InProgress { fd } => .Opening(move fd)
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            a.link_lost("Could not reach ${a.host}.")
+            a.hang_up = false
+            .Off
+        }
+    }
+}
+
+/// Moves bytes between the socket and the app without waiting.
+priv fn pump(mut a: tilebox.app.App, move l: Link) -> Link needs { std.sys.Net, std.sys.Dns, std.sys.Poll } {
+    if a.hang_up {
+        a.hang_up = false
+        drop_link(move l)
+        return .Off
+    }
+    match move l {
+        .Off => if a.dial { dial(mut a) } else { .Off }
+        .Opening(fd) => {
+            let state = writable(fd)
+            if state is .None { return .Opening(move fd) }
+            let ok = try { std.sys.Net.connect_finish(fd)?; true } catch { std.sys.IoError { .. } => false }
+            if ok {
+                a.link_up()
+                return .Open(move fd)
+            }
+            std.sys.Net.close_quiet(move fd)
+            a.link_lost("${a.host} refused the connection. Check the port, and that the API service is on (IP > Services > api).")
+            a.hang_up = false
+            .Off
+        }
+        .Open(fd) => {
+            let lost = send_some(mut a, fd)
+            if !lost { lost = receive_some(mut a, fd) }
+            if lost && !(a.phase is .SignedOut) { a.link_lost("The connection to the router was lost.") }
+            if a.hang_up {
+                a.hang_up = false
+                std.sys.Net.close_quiet(move fd)
+                return .Off
+            }
+            .Open(move fd)
+        }
+    }
+}
+
+/// `.Some` once the connection attempt has ended, whether or not it worked.
+priv fn writable(fd: std.os.Fd) -> Option<bool> needs { std.sys.Poll } {
+    try {
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poll, mut events, .Some(0))? > 0 { .Some(true) } else { .None }
+    } catch { std.sys.IoError { .. } => .Some(false) }
+}
+
+priv fn send_some(mut a: tilebox.app.App, fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let sent: u64 = 0
+    let lost = false
+    while sent < a.client.tx.len() {
+        let n = try { std.sys.Net.send_from(fd, a.client.tx, sent)? } catch {
+            e => { lost = !waiting(e); 0 }
+        }
+        if n == 0 { break }
+        sent += n
+    }
+    if sent > 0 {
+        let rest = a.client.tx.view_of()[sent..].to_vec()
+        a.client.tx.clear()
+        a.client.tx.push_bytes(rest)
+    }
+    lost
+}
+
+priv fn receive_some(mut a: tilebox.app.App, fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let lost = false
+    // Bounded, so a busy router cannot keep the window from drawing.
+    for _i in 0..64u64 {
+        let n = try { std.sys.Net.recv_upto(fd, mut got, 65_536)? } catch {
+            e => { lost = !waiting(e); break }
+        }
+        if n == 0 { lost = true; break }
+    }
+    if !got.is_empty() { a.received(got.view_of()) }
+    lost
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let a = tilebox.app.App.start()
+        let args = std.os.args()
+        a.saved = load_saved()
+        for x in args {
+            if x == "--demo" { a.update(.Demo) }
+            if x == "--light" { a.light = true }
+        }
+        let r = ui.app.Runner.open<ui.app.Main, tilebox.app.Msg>()
+        defer r.close()
+        let link: Link = .Off
+        a.now = std.sys.Clock.now() / 1_000_000
+        while r.next(mut a, shell, tilebox.app.draw, on) {
+            a.now = std.sys.Clock.now() / 1_000_000
+            if a.demo is .Some(_) { a.pump_demo() } else { link = pump(mut a, move link) }
+            if a.repaint {
+                a.repaint = false
+                r.invalidate(ui.app.MAIN)
+                r.wake_now()
+            }
+            if a.save_due {
+                a.save_due = false
+                store_saved(a.saved) catch { std.sys.IoError { .. } => a.say("Could not save the list of routers.", .Warn) }
+            }
+        }
+        drop_link(move link)
+        0
+    }
+}

@@ -1,0 +1,76 @@
+namespace tilebox.ros
+
+priv fn roundtrip_len(n: u64) -> u64 fails { BadWire } {
+    let out = std.bytes.Bytes.new()
+    push_len(mut out, n)
+    let got = read_len(out.view_of(), 0)?
+    match got {
+        .Some(p) => p.len
+        .None => std.u64.MAX
+    }
+}
+
+test "every length prefix size survives a round trip" {
+    for n in [0u64, 1, 0x7F, 0x80, 0x3FFF, 0x4000, 0x1F_FFFF, 0x20_0000, MAX_WORD] {
+        assert roundtrip_len(n)? == n
+    }
+}
+
+test "a sentence decodes when it arrives one byte at a time" {
+    let out = std.bytes.Bytes.new()
+    let long = ""
+    for _i in 0..300u64 { long.push("x") }
+    push_sentence(mut out, ["/ip/address/print", "=comment=$long", ".tag=7"])
+    let d = Decoder {}
+    let n = out.len()
+    for i in 0..n - 1 {
+        d.feed(out.view_of()[i..i + 1])
+        assert d.next()? is .None
+    }
+    d.feed(out.view_of()[n - 1..])
+    let .Some(words) = d.next()? else { assert false; return }
+    assert words.len() == 3
+    assert words[0] == "/ip/address/print"
+    assert words[1].len() == 309
+    assert d.next()? is .None
+}
+
+test "two sentences in one read both decode" {
+    let out = std.bytes.Bytes.new()
+    push_sentence(mut out, ["!re", "=name=ether1"])
+    push_sentence(mut out, ["!done"])
+    let d = Decoder {}
+    d.feed(out.view_of())
+    let .Some(a) = d.next()? else { assert false; return }
+    let .Some(b) = d.next()? else { assert false; return }
+    assert a.len() == 2
+    assert b[0] == "!done"
+}
+
+test "a peer that is not a RouterOS API is refused" {
+    let d = Decoder {}
+    d.feed([0xFF, 0x01, 0x02])
+    let refused = d.next() catch { BadWire { reason } => { assert reason.len() > 0; return } }
+    assert refused is .Some(_)
+}
+
+test "values may contain an equals sign" {
+    let .Some(p) = split_attr("=comment=a=b") else { assert false; return }
+    assert p.key == "comment"
+    assert p.value == "a=b"
+}
+
+test "replies carry their tag, rows and error text" {
+    let c = Client {}
+    let tag = c.send(["/system/identity/print"])
+    let wire = std.bytes.Bytes.new()
+    push_sentence(mut wire, ["!re", "=name=core", ".tag=$tag"])
+    push_sentence(mut wire, ["!empty", ".tag=$tag"])
+    push_sentence(mut wire, ["!trap", "=message=no such item", ".tag=$tag"])
+    c.feed(wire.view_of())
+    let .Some(.Row { tag: t, rec }) = c.next()? else { assert false; return }
+    assert t == tag
+    assert rec.get("name") == "core"
+    let .Some(.Trap { tag: _, message }) = c.next()? else { assert false; return }
+    assert message == "no such item"
+}

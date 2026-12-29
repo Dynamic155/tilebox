@@ -1,0 +1,22 @@
+/// IPv4 addresses with a prefix length, as typed into address and route fields.
+namespace tilebox.ros
+
+@derive(Copy, Eq)
+pub struct Prefix4 { pub ip: std.sys.Ipv4Addr, pub bits: u32 }
+
+/// Parses `10.0.0.1/24`. A bare address counts as `/32`.
+pub fn parse_prefix(text: str) -> Option<Prefix4> {
+    let cut = text.find("/") catch { NotFound => text.len() }
+    let ip = std.sys.Ipv4Addr.parse(text[..cut]) catch { _ => return .None }
+    if cut == text.len() { return .Some(Prefix4 { ip, bits: 32 }) }
+    let bits = std.num.parse_u64(text[cut + 1..]) catch { _ => return .None }
+    if bits > 32 { return .None }
+    .Some(Prefix4 { ip, bits: bits.to_u32() })
+}
+
+/// The network address, without the prefix length.
+pub fn Prefix4.network_text(p: Prefix4) -> str {
+    let all: u32 = 0xFFFF_FFFF
+    let mask: u32 = if p.bits == 0 { 0 } else { all << (32 - p.bits) }
+    std.sys.Ipv4Addr.from_bits(p.ip.bits() & mask).text()
+}

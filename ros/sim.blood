@@ -1,0 +1,392 @@
+/// A simulated router. It answers the same sentences as RouterOS for the menus TileBox uses, so the
+/// demo and the tests go through the real protocol code.
+namespace tilebox.ros
+
+pub struct Table { pub path: str, pub rows: Vec<Record>, pub single: bool = false }
+
+pub struct Sim {
+    pub tables: Vec<Table> = []
+    pub user: str = "admin"
+    pub password: str = ""
+    priv next_id: u64 = 1
+    priv ms: u64 = 0
+    priv step: u64 = 0
+    priv dec: Decoder = Decoder {}
+    priv logged_in: bool = false
+}
+
+/// Builds a record from `key=value` words separated by `|`.
+pub fn rec(spec: str) -> Record {
+    let r = Record {}
+    for part in spec.split("|") {
+        if split_attr(part) is .Some(p) { r.pairs.push(p.clone()) }
+    }
+    r
+}
+
+/// The index of the table at `path`.
+pub fn Sim.table(s: Sim, path: str) -> Option<u64> {
+    for i in 0..s.tables.len() {
+        if s.tables[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789ABCDEF"
+    if n < 16 { return digits[n..n + 1].clone() }
+    let rest = hex(n / 16)
+    let d = n % 16
+    rest.push(digits[d..d + 1])
+    rest
+}
+
+priv fn Sim.fresh_id(mut s: Sim) -> str {
+    let id = "*${hex(s.next_id)}"
+    s.next_id += 1
+    id
+}
+
+priv fn Sim.seed(mut s: Sim, path: str, rows: Vec<str>) {
+    let out: Vec<Record> = []
+    for spec in rows {
+        let r = Record {}
+        r.put(".id", s.fresh_id())
+        for p in rec(spec).pairs { r.pairs.push(p.clone()) }
+        out.push(r)
+    }
+    s.tables.push(Table { path: path.clone(), rows: out })
+}
+
+priv fn Sim.seed_single(mut s: Sim, path: str, spec: str) {
+    s.tables.push(Table { path: path.clone(), rows: [rec(spec)], single: true })
+}
+
+/// A small office router with two uplinks, three LANs and a guest network.
+pub fn Sim.office() -> Sim {
+    let s = Sim {}
+    s.seed_single("/system/identity", "name=office-gw")
+    s.seed_single("/system/resource", "uptime=3w2d4h11m|version=7.16.2 (stable)|cpu-load=12|cpu-count=4|cpu=ARM64|free-memory=782237696|total-memory=1073741824|free-hdd-space=96468992|total-hdd-space=134217728|board-name=RB5009UG+S+|architecture-name=arm64")
+    s.seed("/interface", [
+        "name=ether1|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:01|running=true|disabled=false|rx-byte=918273645123|tx-byte=81726354412|comment=WAN fibre"
+        "name=ether2|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:02|running=true|disabled=false|rx-byte=12873645123|tx-byte=9126354412|comment=WAN backup LTE"
+        "name=ether3|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:03|running=true|disabled=false|rx-byte=62873645123|tx-byte=412635441200|comment=Core switch"
+        "name=ether4|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:04|running=true|disabled=false|rx-byte=2873645123|tx-byte=9126354412|comment=Access point"
+        "name=ether5|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:05|running=false|disabled=false|rx-byte=0|tx-byte=0"
+        "name=ether6|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:06|running=false|disabled=true|rx-byte=0|tx-byte=0|comment=Spare"
+        "name=sfp-sfpplus1|type=ether|mtu=1500|mac-address=48:A9:8A:10:22:09|running=true|disabled=false|rx-byte=162873645123|tx-byte=712635441200|comment=NAS uplink"
+        "name=bridge|type=bridge|mtu=1500|mac-address=48:A9:8A:10:22:03|running=true|disabled=false|rx-byte=228873645123|tx-byte=1112635441200|comment=LAN bridge"
+        "name=vlan10-staff|type=vlan|mtu=1500|mac-address=48:A9:8A:10:22:03|running=true|disabled=false|rx-byte=98873645123|tx-byte=512635441200"
+        "name=vlan20-voip|type=vlan|mtu=1500|mac-address=48:A9:8A:10:22:03|running=true|disabled=false|rx-byte=1873645123|tx-byte=2635441200"
+        "name=vlan30-guest|type=vlan|mtu=1500|mac-address=48:A9:8A:10:22:03|running=true|disabled=false|rx-byte=8873645123|tx-byte=52635441200"
+        "name=wg-remote|type=wg|mtu=1420|running=true|disabled=false|rx-byte=873645123|tx-byte=1635441200|comment=Remote staff"
+    ])
+    s.seed("/ip/address", [
+        "address=203.0.113.18/30|network=203.0.113.16|interface=ether1|disabled=false|dynamic=false|comment=Fibre uplink"
+        "address=192.168.8.2/24|network=192.168.8.0|interface=ether2|disabled=false|dynamic=true"
+        "address=10.10.10.1/24|network=10.10.10.0|interface=vlan10-staff|disabled=false|dynamic=false|comment=Staff"
+        "address=10.10.20.1/24|network=10.10.20.0|interface=vlan20-voip|disabled=false|dynamic=false|comment=Phones"
+        "address=10.10.30.1/24|network=10.10.30.0|interface=vlan30-guest|disabled=false|dynamic=false|comment=Guests"
+        "address=10.99.0.1/24|network=10.99.0.0|interface=wg-remote|disabled=false|dynamic=false|comment=WireGuard"
+    ])
+    s.seed("/ip/route", [
+        "dst-address=0.0.0.0/0|gateway=203.0.113.17|distance=1|active=true|static=true|disabled=false|check-gateway=ping|comment=Primary"
+        "dst-address=0.0.0.0/0|gateway=192.168.8.1|distance=10|active=false|static=true|disabled=false|check-gateway=ping|comment=Failover"
+        "dst-address=203.0.113.16/30|gateway=ether1|distance=0|active=true|connect=true|dynamic=true|disabled=false"
+        "dst-address=10.10.10.0/24|gateway=vlan10-staff|distance=0|active=true|connect=true|dynamic=true|disabled=false"
+        "dst-address=10.10.20.0/24|gateway=vlan20-voip|distance=0|active=true|connect=true|dynamic=true|disabled=false"
+        "dst-address=10.10.30.0/24|gateway=vlan30-guest|distance=0|active=true|connect=true|dynamic=true|disabled=false"
+        "dst-address=10.50.0.0/16|gateway=10.99.0.2|distance=1|active=true|static=true|disabled=false|comment=Branch office"
+    ])
+    s.seed("/ip/dhcp-server", [
+        "name=staff|interface=vlan10-staff|address-pool=pool-staff|lease-time=8h|disabled=false"
+        "name=voip|interface=vlan20-voip|address-pool=pool-voip|lease-time=1d|disabled=false"
+        "name=guest|interface=vlan30-guest|address-pool=pool-guest|lease-time=1h|disabled=false"
+    ])
+    s.seed("/ip/dhcp-server/lease", [
+        "address=10.10.10.21|mac-address=3C:22:FB:81:0A:11|host-name=reception-pc|server=staff|status=bound|expires-after=6h12m|dynamic=true|disabled=false"
+        "address=10.10.10.22|mac-address=3C:22:FB:81:0A:12|host-name=accounts-01|server=staff|status=bound|expires-after=5h40m|dynamic=true|disabled=false"
+        "address=10.10.10.30|mac-address=00:11:32:AA:0C:7E|host-name=nas|server=staff|status=bound|expires-after=7h2m|dynamic=false|disabled=false|comment=Storage"
+        "address=10.10.10.31|mac-address=9C:8E:CD:22:F0:14|host-name=printer|server=staff|status=bound|expires-after=3h51m|dynamic=false|disabled=false|comment=Front desk"
+        "address=10.10.10.44|mac-address=A4:83:E7:5B:90:2D|host-name=design-mbp|server=staff|status=bound|expires-after=7h48m|dynamic=true|disabled=false"
+        "address=10.10.20.11|mac-address=80:5E:C0:11:4A:01|host-name=phone-101|server=voip|status=bound|expires-after=20h10m|dynamic=true|disabled=false"
+        "address=10.10.20.12|mac-address=80:5E:C0:11:4A:02|host-name=phone-102|server=voip|status=bound|expires-after=20h9m|dynamic=true|disabled=false"
+        "address=10.10.20.13|mac-address=80:5E:C0:11:4A:03|host-name=phone-103|server=voip|status=waiting|dynamic=false|disabled=false"
+        "address=10.10.30.101|mac-address=DE:22:41:9C:77:10|host-name=Pixel-8|server=guest|status=bound|expires-after=41m|dynamic=true|disabled=false"
+        "address=10.10.30.102|mac-address=6A:0F:13:EE:20:9B|host-name=iPhone|server=guest|status=bound|expires-after=22m|dynamic=true|disabled=false"
+    ])
+    s.seed("/ip/firewall/filter", [
+        "chain=input|action=accept|connection-state=established,related|bytes=8123645123|packets=9123441|disabled=false|comment=Allow replies"
+        "chain=input|action=drop|connection-state=invalid|bytes=182364|packets=2911|disabled=false|comment=Drop invalid"
+        "chain=input|action=accept|protocol=icmp|bytes=9912364|packets=118211|disabled=false|comment=Ping"
+        "chain=input|action=accept|protocol=udp|dst-port=13231|in-interface=ether1|bytes=182364990|packets=202911|disabled=false|comment=WireGuard"
+        "chain=input|action=accept|src-address=10.10.10.0/24|bytes=77182364|packets=302911|disabled=false|comment=Staff to router"
+        "chain=input|action=drop|in-interface=ether1|bytes=48182364|packets=822911|disabled=false|comment=Drop everything else from the internet"
+        "chain=forward|action=fasttrack-connection|connection-state=established,related|bytes=712818236412|packets=622910112|disabled=false"
+        "chain=forward|action=accept|connection-state=established,related|bytes=91281823641|packets=82291011|disabled=false"
+        "chain=forward|action=drop|connection-state=invalid|bytes=1182364|packets=18291|disabled=false"
+        "chain=forward|action=drop|src-address=10.10.30.0/24|dst-address=10.10.0.0/16|bytes=22364|packets=391|disabled=false|comment=Keep guests out of the LAN"
+        "chain=forward|action=drop|dst-address-list=blocked|bytes=0|packets=0|disabled=true|comment=Block list"
+    ])
+    s.seed("/ip/firewall/nat", [
+        "chain=srcnat|action=masquerade|out-interface=ether1|bytes=9182364123|packets=12291112|disabled=false|comment=Internet via fibre"
+        "chain=srcnat|action=masquerade|out-interface=ether2|bytes=182364123|packets=291112|disabled=false|comment=Internet via LTE"
+        "chain=dstnat|action=dst-nat|protocol=tcp|dst-port=443|in-interface=ether1|to-addresses=10.10.10.30|to-ports=5001|bytes=82364123|packets=91112|disabled=false|comment=NAS web"
+    ])
+    s.seed("/ip/firewall/address-list", [
+        "list=blocked|address=198.51.100.23|disabled=false|dynamic=false|creation-time=2026-11-02 09:14:20"
+        "list=blocked|address=198.51.100.77|disabled=false|dynamic=false|creation-time=2026-11-18 16:40:03"
+        "list=trusted|address=10.10.10.0/24|disabled=false|dynamic=false|creation-time=2026-08-01 08:00:00|comment=Staff"
+    ])
+    s.seed("/log", [
+        "time=08:00:12|topics=system,info|message=router rebooted"
+        "time=08:00:19|topics=interface,info|message=ether1 link up (speed 1G, full duplex)"
+        "time=08:00:19|topics=interface,info|message=ether3 link up (speed 2.5G, full duplex)"
+        "time=08:01:44|topics=dhcp,info|message=staff assigned 10.10.10.21 for 3C:22:FB:81:0A:11 reception-pc"
+        "time=08:14:02|topics=dhcp,info|message=guest assigned 10.10.30.101 for DE:22:41:9C:77:10 Pixel-8"
+        "time=08:22:51|topics=firewall,info|message=input: in:ether1 out:(unknown 0), proto TCP (SYN), 198.51.100.23:51820->203.0.113.18:22, len 60"
+        "time=08:31:07|topics=system,error,critical|message=login failure for user root from 198.51.100.23 via ssh"
+        "time=08:31:09|topics=system,error,critical|message=login failure for user root from 198.51.100.23 via ssh"
+        "time=08:40:00|topics=route,warning|message=gateway 192.168.8.1 unreachable by ping"
+        "time=08:40:30|topics=route,info|message=gateway 192.168.8.1 reachable"
+        "time=09:02:15|topics=wireguard,info|message=wg-remote: handshake completed for peer thabo-laptop"
+    ])
+    s
+}
+
+/// Moves simulated time forward: traffic counters grow and the CPU load wanders.
+pub fn Sim.advance(mut s: Sim, ms: u64) {
+    s.ms += ms
+    s.step += 1
+    let step = s.step
+    if s.table("/interface") is .Some(t) {
+        for i in 0..s.tables[t].rows.len() {
+            if !s.tables[t].rows[i].is_on("running") { continue }
+            // The uplinks download; every other port mostly sends to its devices.
+            let base = (i * 7919 + 3) % 23 + 4
+            let down = if i < 2 { base * 5 } else { base }
+            let up = if i < 2 { base } else { base * 4 }
+            let wave = 40 + swing(step + i * 5, 34) * 2 + swing(step * 3 + i, 14) + (step * (i + 3) * 7) % 9
+            bump(mut s.tables[t].rows[i], "rx-byte", down * wave * ms / 6)
+            bump(mut s.tables[t].rows[i], "tx-byte", up * wave * ms / 6)
+        }
+    }
+    if s.table("/system/resource") is .Some(t) {
+        s.tables[t].rows[0].put("cpu-load", "${(step * 7) % 11 + 9}")
+    }
+}
+
+/// Rises to `half` and falls back to zero, over and over.
+priv fn swing(at: u64, half: u64) -> u64 {
+    let k = at % (half * 2)
+    if k < half { k } else { half * 2 - k }
+}
+
+priv fn bump(mut r: Record, key: str, by: u64) {
+    let now = std.num.parse_u64(r.get(key)) ?? 0
+    r.put(key, "${now + by}")
+}
+
+/// Feeds bytes a client sent and appends the router's replies to `out`.
+pub fn Sim.receive(mut s: Sim, bytes: [u8], mut out: std.bytes.Bytes) fails { BadWire } {
+    s.dec.feed(bytes)
+    while true {
+        let got = s.dec.next()?
+        let .Some(words) = got else { return }
+        s.answer(words, mut out)
+    }
+}
+
+priv fn trap(mut out: std.bytes.Bytes, tag: str, message: str) {
+    push_sentence(mut out, ["!trap", "=message=$message", tag.clone()])
+    push_sentence(mut out, ["!done", tag.clone()])
+}
+
+priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
+    let args = Record {}
+    let tests: Vec<Pair> = []
+    let tag = ".tag=0"
+    for i in 1..words.len() {
+        let w = words[i].clone()
+        if w.starts_with(".tag=") {
+            tag = w.clone()
+        } else if w.starts_with("?") {
+            let body = w[1..].clone()
+            let eq = if body.starts_with("=") { body.clone() } else { "=$body" }
+            if split_attr(eq) is .Some(p) { tests.push(p.clone()) }
+        } else if split_attr(w) is .Some(p) {
+            args.pairs.push(p.clone())
+        }
+    }
+    let cmd = words[0].clone()
+    if cmd == "/login" {
+        if args.get("name") == s.user && args.get("password") == s.password {
+            s.logged_in = true
+            push_sentence(mut out, ["!done", tag])
+        } else {
+            trap(mut out, tag, "invalid user name or password (6)")
+        }
+        return
+    }
+    if !s.logged_in {
+        push_sentence(mut out, ["!fatal", "not logged in"])
+        return
+    }
+    let cut: u64 = 0
+    for i in 0..cmd.len() { if cmd.byte(i) == '/' { cut = i } }
+    let path = cmd[..cut].clone()
+    let verb = cmd[cut + 1..].clone()
+    let .Some(t) = s.table(path) else {
+        trap(mut out, tag, "no such command prefix")
+        return
+    }
+    let problem = match verb {
+        "print" | "getall" => { s.print(t, tests, tag, mut out); return }
+        "add" => {
+            let bad = s.check(path, args, "")
+            if bad.is_empty() {
+                let id = s.fresh_id()
+                let r = Record {}
+                r.put(".id", id)
+                for p in args.pairs { if p.key != "place-before" { r.put(p.key, p.value) } }
+                if !r.has("disabled") { r.put("disabled", "false") }
+                derive_fields(path, mut r)
+                s.tables[t].rows.push(r)
+                push_sentence(mut out, ["!done", "=ret=$id", tag])
+                return
+            }
+            bad
+        }
+        "set" => {
+            let at = if s.tables[t].single { Option<u64>.Some(0) } else { find_row(s.tables[t], args.get(".id")) }
+            if at is .Some(row) {
+                let bad = s.check(path, args, args.get(".id"))
+                if bad.is_empty() {
+                    for p in args.pairs { if p.key != ".id" { s.tables[t].rows[row].put(p.key, p.value) } }
+                    derive_fields(path, mut s.tables[t].rows[row])
+                }
+                bad
+            } else {
+                "no such item"
+            }
+        }
+        "unset" => {
+            if find_row(s.tables[t], args.get(".id")) is .Some(row) {
+                let gone = args.get("value-name")
+                s.tables[t].rows[row].pairs.retain { p => p.key != gone }
+                ""
+            } else {
+                "no such item"
+            }
+        }
+        "remove" | "enable" | "disable" | "make-static" => {
+            if find_row(s.tables[t], args.get(".id")) is .Some(row) {
+                if verb == "remove" {
+                    if path == "/interface" {
+                        "can not remove this interface"
+                    } else {
+                        let _ = try s.tables[t].rows.remove(row)
+                        ""
+                    }
+                } else if verb == "make-static" {
+                    s.tables[t].rows[row].put("dynamic", "false")
+                    ""
+                } else {
+                    s.tables[t].rows[row].put("disabled", if verb == "disable" { "true" } else { "false" })
+                    ""
+                }
+            } else {
+                "no such item"
+            }
+        }
+        "move" => {
+            let from = find_row(s.tables[t], args.get("numbers"))
+            let to = find_row(s.tables[t], args.get("destination"))
+            if from is .Some(a) {
+                let r = s.tables[t].rows[a].clone()
+                let _ = try s.tables[t].rows.remove(a)
+                let end = s.tables[t].rows.len()
+                let at = match to { .Some(b) => if b > a { b - 1 } else { b }, .None => end }
+                insert_row(mut s.tables[t].rows, at, move r)
+                ""
+            } else {
+                "no such item"
+            }
+        }
+        _ => "no such command"
+    }
+    if problem.is_empty() {
+        push_sentence(mut out, ["!done", tag])
+    } else {
+        trap(mut out, tag, problem)
+    }
+}
+
+priv fn insert_row(mut rows: Vec<Record>, at: u64, move r: Record) {
+    rows.push(move r)
+    let i = rows.len() - 1
+    while i > at {
+        rows.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+priv fn find_row(t: Table, id: str) -> Option<u64> {
+    for i in 0..t.rows.len() {
+        if t.rows[i].get(".id") == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn derive_fields(path: str, mut r: Record) {
+    if path == "/ip/address" {
+        if tilebox.ros.parse_prefix(r.get("address")) is .Some(p) { r.put("network", p.network_text()) }
+    }
+    if path == "/ip/route" {
+        r.put("active", if r.is_on("disabled") { "false" } else { "true" })
+        r.put("static", "true")
+    }
+}
+
+/// The error RouterOS would give for these arguments, or an empty string.
+priv fn Sim.check(s: Sim, path: str, args: Record, own_id: str) -> str {
+    if path == "/ip/address" && args.has("address") {
+        let a = args.get("address")
+        if parse_prefix(a) is .None { return "invalid value for argument address" }
+        if s.table(path) is .Some(t) {
+            for r in s.tables[t].rows {
+                if r.get("address") == a && r.get(".id") != own_id { return "failure: already have such address" }
+            }
+        }
+    }
+    if path == "/ip/route" && args.has("dst-address") {
+        if parse_prefix(args.get("dst-address")) is .None { return "invalid value for argument dst-address" }
+    }
+    if path != "/interface" && args.has("interface") {
+        let want = args.get("interface")
+        if s.table("/interface") is .Some(t) {
+            for r in s.tables[t].rows { if r.get("name") == want { return "" } }
+        }
+        return "input does not match any value of interface"
+    }
+    ""
+}
+
+priv fn Sim.print(s: Sim, t: u64, tests: Vec<Pair>, tag: str, mut out: std.bytes.Bytes) {
+    for r in s.tables[t].rows {
+        let keep = true
+        for q in tests { if r.get(q.key) != q.value { keep = false } }
+        if !keep { continue }
+        let words: Vec<str> = ["!re"]
+        for p in r.pairs { words.push("=${p.key}=${p.value}") }
+        words.push(tag.clone())
+        push_sentence(mut out, words)
+    }
+    push_sentence(mut out, ["!done", tag.clone()])
+}
+
+/// An independent copy of this router.
+pub fn Sim.clone_state(s: Sim) -> Sim { s.clone() }
+
+/// Forgets the current session, as when a client disconnects.
+pub fn Sim.sign_out(mut s: Sim) { s.logged_in = false; s.dec = Decoder {} }

@@ -1,0 +1,77 @@
+/// A RouterOS API client without a socket: it queues bytes to send and turns received bytes into
+/// events. The owner moves the bytes.
+namespace tilebox.ros
+
+pub struct Client {
+    /// Bytes waiting to be sent.
+    pub tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv dec: Decoder = Decoder {}
+    priv last_tag: u64 = 0
+}
+
+pub fn Client.new() -> Client { Client {} }
+
+/// Something the router said about the request with this `tag`.
+@derive(Eq)
+pub enum Event {
+    Row { tag: u64, rec: Record }
+    Done { tag: u64, rec: Record }
+    Trap { tag: u64, message: str }
+    Fatal(str)
+}
+
+/// Queues `words` and returns the tag its replies will carry.
+pub fn Client.send(mut c: Client, words: Vec<str>) -> u64 {
+    c.last_tag += 1
+    let all: Vec<str> = []
+    for w in words { all.push(w.clone()) }
+    all.push(".tag=${c.last_tag}")
+    push_sentence(mut c.tx, all)
+    c.last_tag
+}
+
+/// Queues the login used by RouterOS 6.43 and later.
+pub fn Client.login(mut c: Client, user: str, password: str) -> u64 {
+    c.send(["/login", "=name=$user", "=password=$password"])
+}
+
+pub fn Client.feed(mut c: Client, bytes: [u8]) { c.dec.feed(bytes) }
+
+/// Splits `=key=value` (or `.tag=value`) into its pair.
+pub fn split_attr(word: str) -> Option<Pair> {
+    let body = if word.starts_with("=") { word[1..].clone() } else { word.clone() }
+    let cut = body.find("=") catch { NotFound => return .None }
+    let key = body[..cut].clone()
+    let value = body[cut + 1..].clone()
+    .Some(Pair { key, value })
+}
+
+/// The next event, or `.None` until more bytes arrive.
+pub fn Client.next(mut c: Client) -> Option<Event> fails { BadWire } {
+    while true {
+        let got = c.dec.next()?
+        let .Some(words) = got else { return .None }
+        let kind = words[0].clone()
+        if !kind.starts_with("!") { fail BadWire { reason: "the reply is not from a RouterOS API" } }
+        let tag: u64 = 0
+        let rec = Record {}
+        let extra = ""
+        for i in 1..words.len() {
+            if split_attr(words[i]) is .Some(p) {
+                if p.key == ".tag" {
+                    tag = std.num.parse_u64(p.value) ?? 0
+                } else {
+                    rec.pairs.push(p.clone())
+                }
+            } else {
+                extra = words[i].clone()
+            }
+        }
+        if kind == "!re" { return .Some(.Row { tag, rec }) }
+        if kind == "!done" { return .Some(.Done { tag, rec }) }
+        if kind == "!trap" { return .Some(.Trap { tag, message: rec.get("message") }) }
+        if kind == "!fatal" { return .Some(.Fatal(extra)) }
+        // `!empty` (RouterOS 7.18+) says there are no rows. `!done` follows it.
+    }
+    .None
+}

@@ -1,0 +1,60 @@
+/// Line icons drawn on a 16 by 16 grid, so they look the same on every system.
+namespace tilebox.app
+
+/// Strokes of an icon. Each group of four digits (base 17, `0` to `g`) is a line `x1 y1 x2 y2`.
+priv fn strokes(name: str) -> str {
+    match name {
+        "plus" => "838d 38d8"
+        "xmark" => "44cc c44c"
+        "chart.bar" => "4d49 8d84 cdc7"
+        "ports" => "535d 5325 5385 b3bd bd8a bdea"
+        "number" => "636d a3ad 36d6 3ada"
+        "route" => "4d4a 4a88 88c8 c8c3 c3a5 c3e5"
+        "person" => "63a3 a3a7 a767 6763 3d3b 3b5a 5aba badb dbdd dd3d"
+        "tray" => "33d3 d3dd dd3d 3d33 3969 697b 7b9b 9ba9 a9d9"
+        "shield" => "8333 3338 388d 8dd8 d8d3 d383"
+        "swap" => "35d5 d5a2 d5a8 3bdb 3b68 3b6e"
+        "list" => "34d4 38d8 3cdc"
+        "log" => "33d3 36a6 39d9 3c8c"
+        "terminal" => "3478 783c 8cdc"
+        "right" => "33d3 d3dd dd3d 3d33 838d"
+        "below" => "33d3 d3dd dd3d 3d33 38d8"
+        "zoom" => "3373 3337 dd9d ddd9 3377 dd99"
+        "up" => "4a86 86ca"
+        "down" => "468a 8ac6"
+        "power" => "8288 5434 3438 385d 5dbd bdd8 d8d4 d4b4"
+        "even" => "36d6 3ada"
+        "space" => "3373 7377 7737 3733 93d3 d3d7 d797 9793 39d9 d9dd dd3d 3d39"
+        "theme" => "8333 3335 353b 3b8d 8ddb dbd5 d583 838d"
+        _ => "8888"
+    }
+}
+
+priv fn grid(b: u8) -> Option<f32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_f32()) }
+    if b >= 'a' && b <= 'g' { return .Some((b - 'a').to_f32() + 10.0) }
+    .None
+}
+
+/// Draws icon `name` in a square `size` points wide.
+pub fn glyph(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Color) {
+    let spec = strokes(name)
+    let unit = size / 16.0
+    v.canvas(key, ui.Size { w: size, h: size }) { mut g, _t =>
+        let nums: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let n: u64 = 0
+        for i in 0..spec.len() {
+            if grid(spec.byte(i)) is .Some(x) {
+                nums[n] = x * unit
+                n += 1
+            } else {
+                n = 0
+            }
+            if n == 4 {
+                n = 0
+                g.line(ui.canvas.Pt { x: nums[0], y: nums[1] }, ui.canvas.Pt { x: nums[2], y: nums[3] }, ui.canvas.StrokeStyle { width: size * 0.095, ink: color })
+            }
+        }
+    }
+    v.decorative()
+}

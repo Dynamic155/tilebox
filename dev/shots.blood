@@ -1,0 +1,99 @@
+/// Renders one screen of the demo for design review:
+/// `shots SCENE --headless-render out.png --frames 20`.
+namespace tilebox.shots
+
+/// Runs the demo router for `steps` seconds of simulated time.
+pub fn run_demo(mut a: tilebox.app.App, steps: u64) {
+    for _i in 0..steps {
+        a.now += 1000
+        if a.demo is .Some(sim) {
+            let next = sim.clone_state()
+            next.advance(900)
+            a.demo = .Some(next)
+        }
+        a.update(.Tick)
+        a.pump_demo()
+    }
+}
+
+priv fn first_id(a: tilebox.app.App, screen: u64, at: u64) -> str { a.feeds[screen].rows[at].get(".id") }
+
+/// The app in the state `scene` names.
+pub fn scene(name: str) -> tilebox.app.App {
+    let a = tilebox.app.App.start()
+    if name == "signin" || name == "signin-new" {
+        a.host = "192.168.88.1"
+        if name == "signin" {
+            a.saved = [
+                tilebox.app.Saved { name: "office-gw", host: "10.10.10.1", port: "8728", user: "admin" }
+                tilebox.app.Saved { name: "branch-cpt", host: "10.50.0.1", port: "8728", user: "netops" }
+                tilebox.app.Saved { name: "home-hap-ax3", host: "192.168.88.1", port: "8728", user: "admin" }
+            ]
+            a.password.set("hunter2!")
+        } else {
+            a.problem = "192.168.88.1 did not answer. Check the address, and that the API service is on (IP > Services > api)."
+        }
+        return a
+    }
+    a.light = name.ends_with("-light")
+    a.update(.Demo)
+    a.pump_demo()
+    run_demo(mut a, 50)
+    if name.starts_with("network") { a.update(.Do(.Go(1))); run_demo(mut a, 3) }
+    if name.starts_with("firewall") {
+        a.update(.Do(.Go(2)))
+        run_demo(mut a, 3)
+        let pane = a.panes[6].id
+        let id = first_id(a, tilebox.app.FILTER, 4)
+        a.update(.Pick(pane, id))
+    }
+    if name == "form" {
+        a.update(.Do(.Go(1)))
+        run_demo(mut a, 3)
+        a.update(.Add(a.panes[3].id))
+        a.update(.FormValue(0, "10.20.0.1/24"))
+        a.update(.FormOpen(1))
+    }
+    if name == "remove" {
+        a.update(.Do(.Go(2)))
+        run_demo(mut a, 3)
+        let id = first_id(a, tilebox.app.FILTER, 5)
+        a.update(.AskRemove(a.panes[6].id, id))
+    }
+    if name == "palette" { a.update(.Palette); a.update(.PaletteText("open")); a.update(.PaletteStep(true)) }
+    if name == "drag" { a.update(.DragPane(a.panes[0].id, 1300.0, 200.0)) }
+    if name == "command" {
+        a.update(.Do(.Go(3)))
+        let id = a.panes[9].id
+        for t in ["/ip address print where interface=vlan10-staff", "/ip address print", "/ip address add address=10.1.1.1/24 interface=nope"] {
+            a.update(.CommandText(id, t.clone()))
+            a.update(.CommandRun(id))
+            a.pump_demo()
+        }
+        a.update(.Split(id, .Right))
+    }
+    if name == "many" {
+        for s in [tilebox.app.ROUTES, tilebox.app.LEASES, tilebox.app.FILTER] { a.update(.Do(.Open(s))) }
+        run_demo(mut a, 3)
+    }
+    a
+}
+
+priv fn shell(_a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "TileBox", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 } }, capacity: 4096
+    })
+}
+
+priv fn on(mut a: tilebox.app.App, move msg: tilebox.app.Msg, mut _cmds: ui.Cmds<tilebox.app.Msg>) { a.update(msg) }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let a = scene(if args.is_empty() { "home" } else { args[0] })
+        let r = ui.app.Runner.open<ui.app.Main, tilebox.app.Msg>()
+        defer r.close()
+        while r.next(mut a, shell, tilebox.app.draw, on) {}
+        0
+    }
+}

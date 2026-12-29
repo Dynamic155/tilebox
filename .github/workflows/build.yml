@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_RELEASE: 0.0.26
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Set up the Visual Studio tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          foreach ($name in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { "$name=$value" | Out-File $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+          'C:\Program Files\LLVM\bin' | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          clang --version
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_RELEASE/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_RELEASE
+          if ($LASTEXITCODE -ne 0) { throw 'Blood did not install' }
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Build
+        run: |
+          blood build tilebox.main -o tilebox.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build tilebox.shots.main -o shots.exe
+      - name: Render the demo
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          foreach ($scene in 'home', 'firewall', 'signin') {
+            .\shots.exe $scene --headless-render "out\$scene.png" --frames 20
+          }
+          Copy-Item tilebox.exe out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tilebox-windows
+          path: out
+          if-no-files-found: error

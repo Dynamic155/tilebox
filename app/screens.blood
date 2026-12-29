@@ -1,0 +1,305 @@
+/// Every RouterOS menu TileBox shows, described as data: where it lives, its columns and the form
+/// used to add or edit an entry.
+namespace tilebox.app
+
+@derive(Copy, Eq)
+pub enum Look {
+    Plain
+    Mono
+    /// A byte counter, shown as KB, MB and so on.
+    Size
+    /// The live traffic of an interface.
+    Traffic
+    /// A coloured word, such as a firewall action.
+    Tag
+}
+
+pub struct Column {
+    pub key: str
+    pub label: str
+    pub width: f32
+    pub look: Look = .Plain
+    /// Columns with a higher number are hidden first in a narrow pane.
+    pub rank: u32 = 1
+}
+
+pub enum Input {
+    Text
+    /// One of these values.
+    Choice(Vec<str>)
+    /// One of the router's interfaces.
+    Interface
+}
+
+pub struct Field {
+    pub key: str
+    pub label: str
+    pub hint: str = ""
+    pub input: Input = .Text
+    pub required: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Body { Launcher, Overview, Table, Log, Command }
+
+pub struct Screen {
+    pub title: str
+    /// What one entry is called.
+    pub noun: str = ""
+    pub about: str
+    pub icon: str
+    pub group: str = ""
+    pub path: str = ""
+    pub body: Body = .Table
+    pub columns: Vec<Column> = []
+    pub fields: Vec<Field> = []
+    pub can_add: bool = false
+    pub can_remove: bool = false
+    pub can_toggle: bool = false
+    pub ordered: bool = false
+    pub refresh_ms: u64 = 3000
+}
+
+pub const LAUNCHER: u64 = 0
+pub const OVERVIEW: u64 = 1
+pub const INTERFACES: u64 = 2
+pub const ADDRESSES: u64 = 3
+pub const ROUTES: u64 = 4
+pub const LEASES: u64 = 5
+pub const DHCP: u64 = 6
+pub const FILTER: u64 = 7
+pub const NAT: u64 = 8
+pub const LISTS: u64 = 9
+pub const LOG: u64 = 10
+pub const COMMAND: u64 = 11
+/// Menus that feed the overview and have no screen of their own.
+pub const IDENTITY: u64 = 12
+pub const RESOURCE: u64 = 13
+/// Screens from here on are not offered to the user.
+pub const SHOWN: u64 = 12
+
+priv fn note() -> Field { Field { key: "comment", label: "Comment", hint: "What is this for?" } }
+
+priv fn chain_choice(names: Vec<str>) -> Field {
+    Field { key: "chain", label: "Chain", input: .Choice(names.clone()), required: true }
+}
+
+priv fn protocols() -> Input { .Choice(["", "tcp", "udp", "icmp", "gre", "ipsec-esp"]) }
+
+/// All screens, indexed by the constants above.
+pub fn screens() -> Vec<Screen> {
+    [
+        Screen { title: "New pane", about: "Choose what to show here", icon: "plus", body: .Launcher }
+        Screen { title: "Overview", about: "Health, traffic and recent warnings", icon: "chart.bar", group: "Router", body: .Overview }
+        Screen {
+            title: "Interfaces", noun: "interface", about: "Ports, VLANs and live traffic", icon: "ports"
+            group: "Router", path: "/interface", can_toggle: true, refresh_ms: 1000
+            columns: [
+                Column { key: "name", label: "Name", width: 130.0, rank: 0 }
+                Column { key: "traffic", label: "Traffic", width: 210.0, look: .Traffic, rank: 1 }
+                Column { key: "comment", label: "Comment", width: 130.0, rank: 2 }
+                Column { key: "type", label: "Type", width: 64.0, rank: 3 }
+                Column { key: "rx-byte", label: "Received", width: 84.0, look: .Size, rank: 4 }
+                Column { key: "tx-byte", label: "Sent", width: 84.0, look: .Size, rank: 4 }
+                Column { key: "mac-address", label: "MAC address", width: 140.0, look: .Mono, rank: 5 }
+                Column { key: "mtu", label: "MTU", width: 50.0, rank: 6 }
+            ]
+            fields: [
+                Field { key: "name", label: "Name", required: true }
+                Field { key: "mtu", label: "MTU", hint: "1500" }
+                note()
+            ]
+        }
+        Screen {
+            title: "Addresses", noun: "address", about: "IP addresses on this router", icon: "number"
+            group: "Network", path: "/ip/address", can_add: true, can_remove: true, can_toggle: true
+            columns: [
+                Column { key: "address", label: "Address", width: 140.0, look: .Mono, rank: 0 }
+                Column { key: "interface", label: "Interface", width: 120.0, rank: 0 }
+                Column { key: "comment", label: "Comment", width: 130.0, rank: 1 }
+                Column { key: "network", label: "Network", width: 120.0, look: .Mono, rank: 2 }
+            ]
+            fields: [
+                Field { key: "address", label: "Address", hint: "192.168.1.1/24", required: true }
+                Field { key: "interface", label: "Interface", input: .Interface, required: true }
+                note()
+            ]
+        }
+        Screen {
+            title: "Routes", noun: "route", about: "Where traffic is sent", icon: "route"
+            group: "Network", path: "/ip/route", can_add: true, can_remove: true, can_toggle: true
+            columns: [
+                Column { key: "dst-address", label: "Destination", width: 140.0, look: .Mono, rank: 0 }
+                Column { key: "gateway", label: "Gateway", width: 130.0, look: .Mono, rank: 0 }
+                Column { key: "distance", label: "Distance", width: 66.0, rank: 1 }
+                Column { key: "comment", label: "Comment", width: 130.0, rank: 2 }
+                Column { key: "check-gateway", label: "Check", width: 60.0, rank: 3 }
+            ]
+            fields: [
+                Field { key: "dst-address", label: "Destination", hint: "0.0.0.0/0 for the internet", required: true }
+                Field { key: "gateway", label: "Gateway", hint: "Address or interface", required: true }
+                Field { key: "distance", label: "Distance", hint: "1 is preferred over 10" }
+                Field { key: "check-gateway", label: "Check gateway", input: .Choice(["none", "ping", "arp"]) }
+                note()
+            ]
+        }
+        Screen {
+            title: "DHCP leases", noun: "lease", about: "Devices and the addresses they were given", icon: "person"
+            group: "Network", path: "/ip/dhcp-server/lease", can_add: true, can_remove: true, can_toggle: true
+            columns: [
+                Column { key: "host-name", label: "Device", width: 120.0, rank: 0 }
+                Column { key: "address", label: "Address", width: 110.0, look: .Mono, rank: 0 }
+                Column { key: "status", label: "Status", width: 70.0, look: .Tag, rank: 1 }
+                Column { key: "mac-address", label: "MAC address", width: 140.0, look: .Mono, rank: 2 }
+                Column { key: "expires-after", label: "Expires in", width: 76.0, rank: 3 }
+                Column { key: "server", label: "Server", width: 70.0, rank: 3 }
+                Column { key: "comment", label: "Comment", width: 110.0, rank: 4 }
+            ]
+            fields: [
+                Field { key: "address", label: "Address", hint: "192.168.1.50", required: true }
+                Field { key: "mac-address", label: "MAC address", hint: "AA:BB:CC:DD:EE:FF", required: true }
+                Field { key: "server", label: "Server", hint: "all" }
+                note()
+            ]
+        }
+        Screen {
+            title: "DHCP servers", noun: "DHCP server", about: "Networks that hand out addresses", icon: "tray"
+            group: "Network", path: "/ip/dhcp-server", can_add: true, can_remove: true, can_toggle: true
+            columns: [
+                Column { key: "name", label: "Name", width: 100.0, rank: 0 }
+                Column { key: "interface", label: "Interface", width: 120.0, rank: 0 }
+                Column { key: "address-pool", label: "Address pool", width: 110.0, rank: 1 }
+                Column { key: "lease-time", label: "Lease time", width: 80.0, rank: 2 }
+            ]
+            fields: [
+                Field { key: "name", label: "Name", required: true }
+                Field { key: "interface", label: "Interface", input: .Interface, required: true }
+                Field { key: "address-pool", label: "Address pool", hint: "static-only" }
+                Field { key: "lease-time", label: "Lease time", hint: "8h" }
+            ]
+        }
+        Screen {
+            title: "Firewall rules", noun: "rule", about: "What is allowed and what is dropped", icon: "shield"
+            group: "Security", path: "/ip/firewall/filter", can_add: true, can_remove: true, can_toggle: true, ordered: true
+            columns: [
+                Column { key: "action", label: "Action", width: 92.0, look: .Tag, rank: 0 }
+                Column { key: "chain", label: "Chain", width: 66.0, rank: 1 }
+                Column { key: "match", label: "Matches", width: 200.0, rank: 0 }
+                Column { key: "comment", label: "Comment", width: 170.0, rank: 2 }
+                Column { key: "bytes", label: "Traffic", width: 78.0, look: .Size, rank: 3 }
+                Column { key: "packets", label: "Packets", width: 84.0, rank: 4 }
+            ]
+            fields: [
+                chain_choice(["input", "forward", "output"])
+                Field { key: "action", label: "Action", input: .Choice(["accept", "drop", "reject", "log", "fasttrack-connection"]), required: true }
+                Field { key: "protocol", label: "Protocol", input: protocols() }
+                Field { key: "src-address", label: "Source address", hint: "Any" }
+                Field { key: "dst-address", label: "Destination address", hint: "Any" }
+                Field { key: "dst-port", label: "Destination port", hint: "443 or 8000-8100" }
+                Field { key: "in-interface", label: "In interface", input: .Interface }
+                Field { key: "connection-state", label: "Connection state", hint: "established,related" }
+                note()
+            ]
+        }
+        Screen {
+            title: "NAT", noun: "NAT rule", about: "Internet sharing and port forwards", icon: "swap"
+            group: "Security", path: "/ip/firewall/nat", can_add: true, can_remove: true, can_toggle: true, ordered: true
+            columns: [
+                Column { key: "action", label: "Action", width: 92.0, look: .Tag, rank: 0 }
+                Column { key: "chain", label: "Chain", width: 60.0, rank: 1 }
+                Column { key: "match", label: "Matches", width: 190.0, rank: 0 }
+                Column { key: "target", label: "Sent to", width: 130.0, look: .Mono, rank: 0 }
+                Column { key: "comment", label: "Comment", width: 130.0, rank: 2 }
+                Column { key: "bytes", label: "Traffic", width: 78.0, look: .Size, rank: 3 }
+            ]
+            fields: [
+                chain_choice(["srcnat", "dstnat"])
+                Field { key: "action", label: "Action", input: .Choice(["masquerade", "dst-nat", "src-nat", "redirect", "accept"]), required: true }
+                Field { key: "protocol", label: "Protocol", input: protocols() }
+                Field { key: "dst-port", label: "Destination port", hint: "443" }
+                Field { key: "in-interface", label: "In interface", input: .Interface }
+                Field { key: "out-interface", label: "Out interface", input: .Interface }
+                Field { key: "to-addresses", label: "Send to address", hint: "192.168.1.10" }
+                Field { key: "to-ports", label: "Send to port", hint: "Same port" }
+                note()
+            ]
+        }
+        Screen {
+            title: "Address lists", noun: "list entry", about: "Named groups for firewall rules", icon: "list"
+            group: "Security", path: "/ip/firewall/address-list", can_add: true, can_remove: true, can_toggle: true
+            columns: [
+                Column { key: "list", label: "List", width: 90.0, rank: 0 }
+                Column { key: "address", label: "Address", width: 140.0, look: .Mono, rank: 0 }
+                Column { key: "comment", label: "Comment", width: 130.0, rank: 1 }
+                Column { key: "creation-time", label: "Added", width: 140.0, rank: 2 }
+            ]
+            fields: [
+                Field { key: "list", label: "List", hint: "blocked", required: true }
+                Field { key: "address", label: "Address", hint: "198.51.100.0/24", required: true }
+                note()
+            ]
+        }
+        Screen { title: "Log", about: "What the router has been doing", icon: "log", group: "Tools", path: "/log", body: .Log, refresh_ms: 2000 }
+        Screen { title: "Commands", about: "Type any RouterOS command", icon: "terminal", group: "Tools", body: .Command }
+        Screen { title: "Identity", about: "", icon: "log", path: "/system/identity", refresh_ms: 15_000 }
+        Screen { title: "Resources", about: "", icon: "log", path: "/system/resource", refresh_ms: 2000 }
+    ]
+}
+
+/// The menus that must be read while `screen` is visible.
+pub fn feeds(screen: u64) -> Vec<u64> {
+    if screen == OVERVIEW { return [RESOURCE, INTERFACES, LOG] }
+    if screen == LAUNCHER || screen == COMMAND { return [] }
+    [screen]
+}
+
+priv const MATCHERS: [(str, str); 9] = [
+    ("protocol", ""), ("src-address", "from "), ("dst-address", "to "), ("dst-port", "port ")
+    ("in-interface", "in "), ("out-interface", "out "), ("connection-state", ""), ("src-address-list", "from list "), ("dst-address-list", "to list ")
+]
+
+/// The text of one cell. `match` and `target` summarise several firewall attributes.
+pub fn cell(r: tilebox.ros.Record, key: str) -> str {
+    if key == "match" {
+        let out = ""
+        for i in 0..MATCHERS.len() {
+            let v = r.get(MATCHERS[i].0)
+            if v.is_empty() { continue }
+            if !out.is_empty() { out.push("  ") }
+            out.push(MATCHERS[i].1)
+            out.push(v)
+        }
+        return if out.is_empty() { "Everything" } else { out }
+    }
+    if key == "target" {
+        let out = r.get("to-addresses")
+        let port = r.get("to-ports")
+        if !port.is_empty() { out.push(":$port") }
+        return out
+    }
+    r.get(key)
+}
+
+/// `1536` as `1.5 KB`.
+pub fn size_text(n: u64) -> str {
+    let units: Vec<str> = ["B", "KB", "MB", "GB", "TB", "PB"]
+    scaled(n, 1024, units)
+}
+
+/// Bits per second as `12.4 Mbps`.
+pub fn rate_text(bits: u64) -> str {
+    let units: Vec<str> = ["bps", "kbps", "Mbps", "Gbps", "Tbps"]
+    scaled(bits, 1000, units)
+}
+
+priv fn scaled(n: u64, step: u64, units: Vec<str>) -> str {
+    let unit: u64 = 0
+    let whole = n
+    let tenth: u64 = 0
+    while whole >= step && unit + 1 < units.len() {
+        tenth = (whole % step) * 10 / step
+        whole = whole / step
+        unit += 1
+    }
+    if unit == 0 || whole >= 100 { "$whole ${units[unit]}" } else { "$whole.$tenth ${units[unit]}" }
+}
