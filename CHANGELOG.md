@@ -1,4 +1,4 @@
-# BloodBox 0.2.0 — foundations update
+# BloodBox 0.2.0 - foundations update
 
 Based on TileBox main commit `13d4e24bbf58bbe03a81cd1dcc63aa2861d5e16f`.
 
