@@ -2,7 +2,8 @@
 namespace tilebox.app
 
 pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
-    let c = Colors.pick(a.light)
+    let looks = themes()
+    let c = looks[a.theme].colors
     let vp = v.vp()
     let st = v.style(ui.Style { bg: .Some(c.desk), color: .Some(c.text) })
     v.stack("root", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v =>
@@ -17,6 +18,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         } else {
             sign_in(a, c, mut v, vp)
         }
+        if a.settings_open { settings_page(a, looks, c, mut v, vp) }
         toasts(a, c, mut v, vp)
     }
     keys(a, mut v)
@@ -24,6 +26,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
 
 priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+    v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings)
     if !(a.phase is .Online) { return }
     let ctrl = ui.Mods { cmd: true }
     let alt = ui.Mods { opt: true }
@@ -97,9 +100,10 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                     v.col("names", ui.Box { gap: 2.0 }) { mut v =>
                         let t = ink(mut v, c.text, 19.0, ui.FACE_SEMIBOLD)
                         v.text("name", "TileBox", t)
-                        let s = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
-                        v.text("tag", "Connect to a RouterOS device", s)
+                        line(mut v, "tag", "Connect to a RouterOS device", 220.0, c.muted, 13.0, ui.FACE_REGULAR)
                     }
+                    v.space()
+                    icon_button(mut v, c, "settings", "settings", "Settings", false, .OpenSettings)
                 }
                 v.row("where", ui.Box { gap: 10.0 }) { mut v =>
                     labelled(mut v, c, "host", "Router address", 234.0) { mut v =>
@@ -253,7 +257,7 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
             let k = ink(mut v, c.faint, 11.5, ui.FACE_MEDIUM)
             v.text("k", if std.os.target() is .MacOs { "⌘ K" } else { "Ctrl K" }, k)
         }
-        icon_button(mut v, c, "theme", "theme", "Switch colours", false, .Do(.Theme))
+        icon_button(mut v, c, "settings", "settings", "Settings", false, .OpenSettings)
         button(mut v, c, "off", "Disconnect", .Ghost, .Hug, .Do(.Disconnect))
     }
 }
@@ -511,7 +515,7 @@ priv fn overview(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>
             v.col("wan", ui.Box { gap: 8.0 }) { mut v =>
                 let wide = w > 400.0
                 v.row("h", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                    line(mut v, "t", "Traffic on ${t.name}", if wide { w - 260.0 } else { w }, c.text, 13.5, ui.FACE_SEMIBOLD)
+                    line(mut v, "t", "Traffic on ${t.name}", if wide { w - 304.0 } else { w }, c.text, 13.5, ui.FACE_SEMIBOLD)
                     v.space()
                     if wide { legends(mut v, c, t) }
                 }
@@ -571,10 +575,9 @@ priv fn legends(mut v: ui.View<Msg>, c: Colors, t: Traffic) {
 priv fn legend(mut v: ui.View<Msg>, c: Colors, key: str, label: str, value: str, color: ui.Color) {
     v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
         dot(mut v, "d", color)
-        let s = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
-        v.text("l", label, s)
-        let b = ink(mut v, c.text, 12.0, ui.FACE_MEDIUM)
-        v.text("v", value, b)
+        line(mut v, "l", label, if label == "Sent" { 28.0 } else { 54.0 }, c.muted, 12.0, ui.FACE_REGULAR)
+        // A set width, so the number never wraps and the legend stays still as it changes.
+        line(mut v, "v", value, 68.0, c.text, 12.0, ui.FACE_MEDIUM)
     }
 }
 
@@ -843,7 +846,11 @@ priv fn command(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.Vi
 
 priv fn scrim(mut v: ui.View<Msg>, vp: ui.Size, key: str, body: (mut ui.View<Msg>) -> ()) {
     let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.5)) })
-    v.stack(key, ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v => body(mut v) }
+    v.stack(key, ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v =>
+        // A layer over the whole window blocks the keys declared outside it, so Escape goes here too.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+        body(mut v)
+    }
 }
 
 priv fn drawer(mut v: ui.View<Msg>, c: Colors, vp: ui.Size, key: str, title: str, body: (mut ui.View<Msg>) -> ()) {
@@ -1189,6 +1196,91 @@ priv fn toasts(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
             v.row("card", ui.Box { w: .Fixed { pt: 376.0 }, h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
                 dot(mut v, "d", c.tone(t.tone))
                 line(mut v, "t", t.text, 324.0, c.text, 13.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+}
+
+/// The settings page.
+priv fn settings_page(a: App, looks: Vec<Theme>, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let w: f32 = 780.0
+    let h: f32 = 480.0
+    scrim(mut v, vp, "settings") { mut v =>
+        v.col("at", placed((vp.w - w) / 2.0, std.num.max((vp.h - h) / 2.0, 12.0), w, h)) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(c.pane), radius: 14.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
+            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                    let t = ink(mut v, c.text, 17.0, ui.FACE_SEMIBOLD)
+                    v.text("t", "Settings", t)
+                    v.space()
+                    icon_button(mut v, c, "x", "xmark", "Close", false, .Back)
+                }
+                rule(mut v, c, "r")
+                v.col("theme", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                    v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                        let t = ink(mut v, c.text, 14.0, ui.FACE_SEMIBOLD)
+                        v.text("t", "Theme", t)
+                        let m = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+                        v.text("m", "Changes straight away and is remembered on this computer.", m)
+                    }
+                    for r in 0..(looks.len() + 3) / 4 {
+                        v.row_ix(r, ui.Box { gap: 12.0 }) { mut v =>
+                            for i in r * 4..std.num.min(r * 4 + 4, looks.len()) { theme_card(looks[i], i, i == a.theme, c, mut v) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A small picture of the app in theme `t`. The words use the current theme, so they stay readable.
+priv fn theme_card(t: Theme, i: u64, on: bool, c: Colors, mut v: ui.View<Msg>) {
+    let w: f32 = 174.0
+    let k = t.colors
+    let st = v.style(ui.Style {
+        radius: 10.0, border_w: 2.0, border: .Some(if on { c.accent } else { c.line }), hover_border: .Some(if on { c.accent } else { c.faint })
+        bg: .Some(c.raised), clip_children: true
+    })
+    v.col_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 156.0 }, style: st }) { mut v =>
+        v.on_click(.PickTheme(i))
+        v.describe_click_label(if on { "${t.name} theme, in use" } else { "Use the ${t.name} theme" })
+        let back = v.style(ui.Style { bg: .Some(k.desk) })
+        v.row("art", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 96.0 }, gap: 6.0, style: back, pad: ui.Insets.all(10.0) }) { mut v =>
+            v.col("menu", ui.Box { w: .Fixed { pt: 28.0 }, gap: 6.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                bar(mut v, "a", 26.0, 5.0, k.accent)
+                bar(mut v, "b", 20.0, 5.0, k.faint)
+                bar(mut v, "c", 24.0, 5.0, k.faint)
+                bar(mut v, "d", 18.0, 5.0, k.faint)
+            }
+            mini(k, "one", 56.0, true, mut v)
+            mini(k, "two", 54.0, false, mut v)
+        }
+        v.row("name", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 58.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.col("t", ui.Box { w: .Fixed { pt: 128.0 }, gap: 2.0 }) { mut v =>
+                line(mut v, "n", t.name, 128.0, c.text, 13.0, ui.FACE_SEMIBOLD)
+                line(mut v, "a", t.about, 146.0, c.muted, 11.0, ui.FACE_REGULAR)
+            }
+            v.space()
+            if on { glyph(mut v, "on", "check", 16.0, c.accent) }
+        }
+    }
+}
+
+priv fn bar(mut v: ui.View<Msg>, key: str, w: f32, h: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: h / 2.0 })
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st })
+}
+
+/// One pane of the picture on a theme card.
+priv fn mini(k: Colors, key: str, w: f32, focused: bool, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(k.pane), radius: 5.0, border_w: 1.0, border: .Some(if focused { k.accent } else { k.line }) })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 76.0 }, gap: 7.0, style: st, pad: ui.Insets.all(8.0) }) { mut v =>
+        bar(mut v, "title", w * 0.5, 5.0, k.text)
+        for n in 0..4u64 {
+            v.row_ix(n, ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                bar(mut v, "dot", 5.0, 5.0, if n == 3 { k.bad } else if n == 2 { k.warn } else { k.good })
+                bar(mut v, "row", w * if n % 2 == 0 { 0.48 } else { 0.36 }, 4.0, k.muted)
             }
         }
     }

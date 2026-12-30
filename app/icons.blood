@@ -29,7 +29,8 @@ priv fn strokes(name: str) -> str {
         "redo" => "d794 d79a d757 5739 393b 3b5d 5dad"
         "folder" => "2464 6486 86d6 d6dc dc2c 2c24"
         "info" => "3373 73d3 d3dd dd3d 3d33 878b 8586"
-        "theme" => "8333 3335 353b 3b8d 8ddb dbd5 d583 838d"
+        "settings" => "24e4 6266 28e8 a6aa 2cec 6a6e"
+        "check" => "487b 7bc5"
         _ => "8888"
     }
 }

@@ -18,6 +18,7 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 - **Editing:** add, edit, enable, disable, reorder and remove entries. Only the fields you change are sent. Removing always asks first, and Undo and Redo use the router's own history.
 - **Tiling:** drag a pane by its title to an edge to dock it, or to the middle to swap. Drag the gaps to resize. Four workspaces keep separate layouts.
 - **Ctrl K** opens or runs anything by name.
+- **Themes:** eight to choose from in Settings, dark and light, including a high contrast one.
 - **Recent routers** are remembered. Passwords never are, and stored secrets are hidden on screen.
 
 ![Nearby routers on the sign-in screen](docs/signin.png)
@@ -28,7 +29,6 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 - Connect by MAC address. The API needs an IP address.
 - Safe Mode. RouterOS does not document it for the API. Newer versions list a `safe-mode` menu, but it has not been tested here.
 - Drag files to and from the router.
-- Connect to several routers in one window. You can open TileBox more than once.
 
 ### If no routers appear
 
@@ -37,6 +37,7 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 - On a Mac, turn TileBox on under **System Settings > Privacy & Security > Local Network**.
 - Discovery does not cross routers or most VPNs. Type the address instead.
 
+![Themes in Settings](docs/settings.png)
 ![Six panes](docs/many.png)
 ![Firewall](docs/firewall.png)
 
@@ -61,6 +62,7 @@ On a Mac, use Cmd for Ctrl and Option for Alt.
 | Alt Shift arrows | Swap with the neighbouring pane |
 | Ctrl Alt arrows | Resize |
 | Ctrl 1 to 4 | Switch workspace |
+| Ctrl , | Settings |
 
 Double-click an entry to edit it.
 

@@ -1,0 +1,112 @@
+/// Colour themes. Every text colour here has a contrast of at least 4.5 to 1 on its backgrounds,
+/// which `theme_tests.blood` checks.
+namespace tilebox.app
+
+@derive(Copy)
+pub struct Colors {
+    pub desk: ui.Color
+    pub pane: ui.Color
+    pub raised: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub good: ui.Color
+    pub warn: ui.Color
+    pub bad: ui.Color
+    pub sent: ui.Color
+}
+
+pub struct Theme {
+    /// Written to the settings file, so it must not change.
+    pub id: str
+    pub name: str
+    pub about: str
+    pub light: bool
+    pub colors: Colors
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// All themes. The first is the default.
+pub fn themes() -> Vec<Theme> {
+    [
+        Theme {
+            id: "midnight", name: "Midnight", about: "Deep blue, the original", light: false
+            colors: Colors {
+                desk: rgb(0x0B0E13), pane: rgb(0x141920), raised: rgb(0x1D242E), line: rgb(0x28313D)
+                text: rgb(0xE8EDF4), muted: rgb(0xA3B0C0), faint: rgb(0x8391A2), accent: rgb(0x58B2FF), on_accent: rgb(0x06182A)
+                good: rgb(0x43D08A), warn: rgb(0xF2B54A), bad: rgb(0xFF6B70), sent: rgb(0xB59CFF)
+            }
+        }
+        Theme {
+            id: "graphite", name: "Graphite", about: "Neutral grey, no tint", light: false
+            colors: Colors {
+                desk: rgb(0x121212), pane: rgb(0x1C1C1C), raised: rgb(0x272727), line: rgb(0x353535)
+                text: rgb(0xEDEDED), muted: rgb(0xB4B4B4), faint: rgb(0x8E8E8E), accent: rgb(0xE8E8E8), on_accent: rgb(0x161616)
+                good: rgb(0x5FCF92), warn: rgb(0xEDB95A), bad: rgb(0xFF7A78), sent: rgb(0x9DB8FF)
+            }
+        }
+        Theme {
+            id: "forest", name: "Forest", about: "Dark green, easy at night", light: false
+            colors: Colors {
+                desk: rgb(0x0A110D), pane: rgb(0x121C16), raised: rgb(0x1B2820), line: rgb(0x28392E)
+                text: rgb(0xE4F0E8), muted: rgb(0xA2B8AA), faint: rgb(0x7C9486), accent: rgb(0x4FD6C0), on_accent: rgb(0x03211C)
+                good: rgb(0x8BD45A), warn: rgb(0xF0BC55), bad: rgb(0xFF7D72), sent: rgb(0x7FC4F0)
+            }
+        }
+        Theme {
+            id: "ember", name: "Ember", about: "Warm brown and orange", light: false
+            colors: Colors {
+                desk: rgb(0x130E0B), pane: rgb(0x1E1713), raised: rgb(0x2A211B), line: rgb(0x3B3028)
+                text: rgb(0xF5EBE2), muted: rgb(0xC4B2A3), faint: rgb(0x9C8B7D), accent: rgb(0xFF9A52), on_accent: rgb(0x2A1000)
+                good: rgb(0x7FCB7A), warn: rgb(0xF5C84C), bad: rgb(0xFF6F6F), sent: rgb(0xC5A6FF)
+            }
+        }
+        Theme {
+            id: "dusk", name: "Dusk", about: "Violet and pink", light: false
+            colors: Colors {
+                desk: rgb(0x110D1A), pane: rgb(0x1B1528), raised: rgb(0x271F38), line: rgb(0x372D4C)
+                text: rgb(0xF0EAFA), muted: rgb(0xB7ABCC), faint: rgb(0x9184A8), accent: rgb(0xD98CFF), on_accent: rgb(0x25063A)
+                good: rgb(0x5DD3A0), warn: rgb(0xF4BD5E), bad: rgb(0xFF7391), sent: rgb(0x74B8FF)
+            }
+        }
+        Theme {
+            id: "contrast", name: "High contrast", about: "Strongest text and edges", light: false
+            colors: Colors {
+                desk: rgb(0x000000), pane: rgb(0x000000), raised: rgb(0x1A1A1A), line: rgb(0x7A7A7A)
+                text: rgb(0xFFFFFF), muted: rgb(0xE6E6E6), faint: rgb(0xC4C4C4), accent: rgb(0xFFE14D), on_accent: rgb(0x000000)
+                good: rgb(0x5CFF9D), warn: rgb(0xFFC14D), bad: rgb(0xFF8A8A), sent: rgb(0x9CC9FF)
+            }
+        }
+        Theme {
+            id: "daylight", name: "Daylight", about: "Clean and bright", light: true
+            colors: Colors {
+                desk: rgb(0xE4E8EE), pane: rgb(0xFFFFFF), raised: rgb(0xF1F4F8), line: rgb(0xD3DAE3)
+                text: rgb(0x17202B), muted: rgb(0x4C5A6A), faint: rgb(0x5B697C), accent: rgb(0x0A60B8), on_accent: rgb(0xFFFFFF)
+                good: rgb(0x136B3A), warn: rgb(0x875000), bad: rgb(0xB52932), sent: rgb(0x6D43C2)
+            }
+        }
+        Theme {
+            id: "paper", name: "Paper", about: "Soft cream, low glare", light: true
+            colors: Colors {
+                desk: rgb(0xE7DFD0), pane: rgb(0xFBF6EC), raised: rgb(0xF1EADB), line: rgb(0xD8CDB8)
+                text: rgb(0x2B2419), muted: rgb(0x5F5442), faint: rgb(0x6B604C), accent: rgb(0x944610), on_accent: rgb(0xFFFFFF)
+                good: rgb(0x376A2C), warn: rgb(0x835500), bad: rgb(0xAC2E28), sent: rgb(0x6547AC)
+            }
+        }
+    ]
+}
+
+/// The place of the theme called `id`, or the default when there is none.
+pub fn theme_index(id: str) -> u64 {
+    let all = themes()
+    for i in 0..all.len() { if all[i].id == id { return i } }
+    0
+}
+
+/// What the settings file holds.
+@derive(std.Json, Eq)
+pub struct Settings { pub theme: str = "midnight" }

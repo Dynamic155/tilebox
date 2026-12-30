@@ -156,7 +156,8 @@ pub enum Action {
     ClosePane
     Zoom
     Balance
-    Theme
+    Settings
+    UseTheme(u64)
     Undo
     Redo
     /// A menu from the built-in list.
@@ -225,6 +226,8 @@ pub enum Msg {
     FormAll
     FormHint(u64)
     FormSave
+    OpenSettings
+    PickTheme(u64)
     Back
     CommandText(u32, str)
     CommandRun(u32)
@@ -239,7 +242,11 @@ pub enum Msg {
 pub struct App {
     pub screens: Vec<Screen> = tilebox.app.screens()
     pub phase: Phase = .SignedOut
-    pub light: bool = false
+    /// Index into `themes()`.
+    pub theme: u64 = 0
+    pub settings_open: bool = false
+    /// Set when the settings must be written to disk.
+    pub settings_due: bool = false
     pub now: u64 = 0
     pub w: f32 = 1360.0
     pub h: f32 = 860.0
@@ -1154,7 +1161,9 @@ pub fn App.entries(a: App) -> Vec<Entry> {
     all.push(Entry { label: "Zoom pane", icon: "zoom", action: .Zoom })
     all.push(Entry { label: "Even out panes", icon: "even", action: .Balance })
     all.push(Entry { label: "Close pane", icon: "xmark", action: .ClosePane })
-    all.push(Entry { label: if a.light { "Use dark colours" } else { "Use light colours" }, icon: "theme", action: .Theme })
+    all.push(Entry { label: "Settings", icon: "settings", action: .Settings })
+    let looks = themes()
+    for i in 0..looks.len() { all.push(Entry { label: "Use the ${looks[i].name} theme", icon: "settings", action: .UseTheme(i) }) }
     all.push(Entry { label: "Disconnect", icon: "power", action: .Disconnect })
     let .Some(typed) = a.palette else { return all }
     let want = std.text.ascii_lower_str(typed.trim())
@@ -1225,6 +1234,18 @@ priv fn App.split(mut a: App, id: u32, side: tilebox.tile.Side) {
     a.focus(fresh)
 }
 
+priv fn App.use_theme(mut a: App, i: u64) {
+    if i >= themes().len() || i == a.theme { return }
+    a.theme = i
+    a.settings_due = true
+}
+
+/// The settings to keep.
+pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone() } }
+
+/// Applies settings read from disk.
+pub fn App.apply(mut a: App, s: Settings) { a.theme = theme_index(s.theme) }
+
 priv fn App.act(mut a: App, action: Action) {
     a.palette = .None
     if a.spaces.is_empty() { return }
@@ -1237,7 +1258,8 @@ priv fn App.act(mut a: App, action: Action) {
         .ClosePane => a.close(cur)
         .Zoom => { a.spaces[a.space].zoom = !a.spaces[a.space].zoom; a.refresh() }
         .Balance => a.spaces[a.space].tree.balance()
-        .Theme => a.light = !a.light
+        .Settings => a.settings_open = true
+        .UseTheme(i) => a.use_theme(i)
         .Undo => a.write(EVERYTHING, ["/undo"], "Undid the last change", false)
         .Redo => a.write(EVERYTHING, ["/redo"], "Redid the change", false)
         .Menu(i) => { let list = tilebox.ros.menus(); if i < list.len() { a.open_menu(list[i]) } }
@@ -1492,7 +1514,10 @@ pub fn App.update(mut a: App, msg: Msg) {
         .FormAll => { if a.sheet is .Some(s) { let next = s.clone(); next.all = true; a.sheet = .Some(next) } }
         .FormHint(i) => a.ask_hints(i)
         .FormSave => a.save_sheet()
+        .OpenSettings => a.settings_open = true
+        .PickTheme(i) => a.use_theme(i)
         .Back => {
+            if a.settings_open { a.settings_open = false; return }
             if a.palette is .Some(_) { a.palette = .None; return }
             if a.confirm is .Some(_) { a.confirm = .None; return }
             if a.sheet is .Some(_) { a.sheet = .None; return }

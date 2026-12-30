@@ -21,6 +21,7 @@ priv fn first_id(a: tilebox.app.App, screen: u64, at: u64) -> str { a.feeds[scre
 /// The app in the state `scene` names.
 pub fn scene(name: str) -> tilebox.app.App {
     let a = tilebox.app.App.start()
+    if name == "settings-start" { a.update(.OpenSettings); return a }
     if name == "signin" || name == "signin-new" {
         a.host = "192.168.88.1"
         if name == "signin" {
@@ -42,7 +43,7 @@ pub fn scene(name: str) -> tilebox.app.App {
         }
         return a
     }
-    a.light = name.ends_with("-light")
+    for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
     a.update(.Demo)
     a.pump_demo()
     run_demo(mut a, 50)
@@ -67,6 +68,7 @@ pub fn scene(name: str) -> tilebox.app.App {
         let id = first_id(a, tilebox.app.FILTER, 5)
         a.update(.AskRemove(a.panes[6].id, id))
     }
+    if name.starts_with("settings") { a.update(.OpenSettings) }
     if name == "palette" { a.update(.Palette); a.update(.PaletteText("open")); a.update(.PaletteStep(true)) }
     if name == "drag" { a.update(.DragPane(a.panes[0].id, 1300.0, 200.0)) }
     if name == "command" {

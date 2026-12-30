@@ -1,43 +1,6 @@
 /// Colours and the small controls every screen uses.
 namespace tilebox.app
 
-@derive(Copy)
-pub struct Colors {
-    pub desk: ui.Color
-    pub pane: ui.Color
-    pub raised: ui.Color
-    pub line: ui.Color
-    pub text: ui.Color
-    pub muted: ui.Color
-    pub faint: ui.Color
-    pub accent: ui.Color
-    pub on_accent: ui.Color
-    pub good: ui.Color
-    pub warn: ui.Color
-    pub bad: ui.Color
-    pub sent: ui.Color
-}
-
-priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
-
-pub fn Colors.pick(light: bool) -> Colors {
-    if light {
-        Colors {
-            desk: rgb(0xE4E8EE), pane: rgb(0xFFFFFF), raised: rgb(0xF1F4F8), line: rgb(0xD3DAE3)
-            text: rgb(0x17202B), muted: rgb(0x4C5A6A), faint: rgb(0x68768A)
-            accent: rgb(0x0B6BCB), on_accent: rgb(0xFFFFFF)
-            good: rgb(0x167A43), warn: rgb(0x9A5B00), bad: rgb(0xC2303A), sent: rgb(0x7A4FD0)
-        }
-    } else {
-        Colors {
-            desk: rgb(0x0B0E13), pane: rgb(0x141920), raised: rgb(0x1D242E), line: rgb(0x28313D)
-            text: rgb(0xE8EDF4), muted: rgb(0xA3B0C0), faint: rgb(0x7C8A9B)
-            accent: rgb(0x58B2FF), on_accent: rgb(0x06182A)
-            good: rgb(0x43D08A), warn: rgb(0xF2B54A), bad: rgb(0xFF6B70), sent: rgb(0xB59CFF)
-        }
-    }
-}
-
 pub fn Colors.tone(c: Colors, t: Tone) -> ui.Color {
     match t {
         .Quiet => c.muted

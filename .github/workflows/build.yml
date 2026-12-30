@@ -54,7 +54,7 @@ jobs:
       - name: Render the demo
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          foreach ($scene in 'home', 'firewall', 'signin') {
+          foreach ($scene in 'home', 'firewall', 'signin', 'settings') {
             .\shots.exe $scene --headless-render "out\$scene.png" --frames 20
           }
           Copy-Item tilebox.exe out
@@ -94,7 +94,7 @@ jobs:
         run: |
           blood build tilebox.shots.main -o out/shots
           mkdir -p shots
-          for scene in home firewall signin; do out/shots "$scene" --headless-render "shots/$scene.png" --frames 20; done
+          for scene in home firewall signin settings; do out/shots "$scene" --headless-render "shots/$scene.png" --frames 20; done
       - name: Package
         run: sh packaging/macos/package.sh out/tilebox dist
       - name: Start the app, on both processors

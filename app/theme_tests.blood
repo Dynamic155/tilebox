@@ -1,0 +1,62 @@
+namespace tilebox.app
+
+/// `ui.Color` is already linear, which is what the formula needs.
+priv fn brightness(c: ui.Color) -> f64 { c.r.to_f64() * 0.2126 + c.g.to_f64() * 0.7152 + c.b.to_f64() * 0.0722 }
+
+/// The WCAG contrast ratio.
+priv fn contrast(a: ui.Color, b: ui.Color) -> f64 {
+    let x = brightness(a)
+    let y = brightness(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "every theme can be read" {
+    assert contrast(ui.Color.from_rgb(0xFFFFFF, 1.0), ui.Color.from_rgb(0x000000, 1.0)) > 20.9
+    for t in themes() {
+        let c = t.colors
+        for back in [c.desk, c.pane, c.raised] {
+            assert contrast(c.text, back) >= 7.0
+            for front in [c.muted, c.faint, c.accent, c.good, c.warn, c.bad, c.sent] { assert contrast(front, back) >= 4.5 }
+        }
+        assert contrast(c.on_accent, c.accent) >= 4.5
+        // The window frame follows this flag, so it must match the colours.
+        assert t.light == (brightness(c.pane) > 0.5)
+    }
+}
+
+test "a chosen theme survives a restart" {
+    let a = App.start()
+    let i = theme_index("paper")
+    assert i > 0
+    a.update(.PickTheme(i))
+    assert a.settings_due
+    let text = std.json.encode(a.settings())
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(text)?)
+    assert b.theme == i
+}
+
+test "an unknown theme or an empty file gives the default" {
+    let a = App.start()
+    a.apply(Settings { theme: "gone" })
+    assert a.theme == 0
+    a.apply(std.json.decode<Settings>("{}")?)
+    assert a.theme == 0
+    a.update(.PickTheme(99))
+    assert a.theme == 0
+    assert !a.settings_due
+}
+
+test "settings open before and after signing in, and escape closes them" {
+    let a = App.start()
+    a.update(.OpenSettings)
+    assert a.settings_open
+    a.update(.Back)
+    assert !a.settings_open
+    a.update(.Demo)
+    a.pump_demo()
+    a.update(.Palette)
+    a.update(.PaletteText("dusk"))
+    a.update(.PaletteRun)
+    assert a.theme == theme_index("dusk")
+}

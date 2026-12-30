@@ -7,7 +7,7 @@ priv fn shell(a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.
             // Leaves Cmd W to the app on a Mac, where it would otherwise close the window.
             tabbed: true
         }
-        theme: if a.light { .Light } else { .Dark }
+        theme: if tilebox.app.themes()[a.theme].light { .Light } else { .Dark }
         capacity: 4096
     })
     sh.on_change { info => tilebox.app.Msg.Resized(info.w, info.h) }
@@ -52,6 +52,18 @@ priv fn store_saved(saved: Vec<tilebox.app.Saved>) needs { std.sys.Env, std.sys.
     let .Some(dir) = settings_dir() else { return }
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text(std.path.join(dir, "routers.json"), std.json.encode(saved))?
+}
+
+priv fn load_settings() -> tilebox.app.Settings needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = settings_dir() else { return tilebox.app.Settings {} }
+    let text = std.sys.Fs.read_text(std.path.join(dir, "settings.json")) ?? "{}"
+    std.json.decode<tilebox.app.Settings>(text) ?? tilebox.app.Settings {}
+}
+
+priv fn store_settings(s: tilebox.app.Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = settings_dir() else { return }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "settings.json"), std.json.encode(s))?
 }
 
 /// The open connection, if there is one.
@@ -265,9 +277,9 @@ pub fn main() -> u8 {
         let a = tilebox.app.App.start()
         let args = std.os.args()
         a.saved = load_saved()
+        a.apply(load_settings())
         for x in args {
             if x == "--demo" { a.update(.Demo) }
-            if x == "--light" { a.light = true }
         }
         let r = ui.app.Runner.open<ui.app.Main, tilebox.app.Msg>()
         defer r.close()
@@ -282,6 +294,10 @@ pub fn main() -> u8 {
                 a.repaint = false
                 r.invalidate(ui.app.MAIN)
                 r.wake_now()
+            }
+            if a.settings_due {
+                a.settings_due = false
+                store_settings(a.settings()) catch { std.sys.IoError { .. } => a.say("Could not save the settings.", .Warn) }
             }
             if a.save_due {
                 a.save_due = false
