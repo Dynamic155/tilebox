@@ -33,7 +33,8 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 ### If no routers appear
 
 - WinBox and TileBox cannot both search at once. Close WinBox.
-- Allow TileBox through Windows Firewall when it asks.
+- On Windows, allow TileBox through the firewall when it asks.
+- On a Mac, turn TileBox on under **System Settings > Privacy & Security > Local Network**.
 - Discovery does not cross routers or most VPNs. Type the address instead.
 
 ![Six panes](docs/many.png)
@@ -41,9 +42,14 @@ TileBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with
 
 ## Get it
 
-Open the latest run of the [Build workflow](../../actions/workflows/build.yml), download `tilebox-windows` and run `tilebox.exe`. Choose **Try the demo** to look around without a router. The program is not signed, so Windows may ask before running it.
+Open the latest run of the [Build workflow](../../actions/workflows/build.yml) and download the build for your system. You need to be signed in to GitHub. Choose **Try the demo** to look around without a router.
+
+- **Windows:** download `tilebox-windows` and run `tilebox.exe`. The program is not signed, so Windows may ask before running it.
+- **macOS 15 or newer, Apple Silicon or Intel:** download `tilebox-macos`, open `TileBox.dmg` and drag TileBox to Applications. The app is not notarized by Apple, so the first start is blocked. Open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**. Allow local network access when asked, or no routers will be found.
 
 ## Keys
+
+On a Mac, use Cmd for Ctrl and Option for Alt.
 
 | Keys | Action |
 |---|---|

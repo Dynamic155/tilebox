@@ -3,7 +3,10 @@ namespace tilebox
 
 priv fn shell(a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
     sh.window_with(ui.app.MAIN, "TileBox", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }
+        kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 })
+            // Leaves Cmd W to the app on a Mac, where it would otherwise close the window.
+            tabbed: true
+        }
         theme: if a.light { .Light } else { .Dark }
         capacity: 4096
     })
@@ -225,6 +228,11 @@ priv fn ask_around(fd: std.os.Fd) needs { std.sys.Net } {
             defer std.sys.Net.close_quiet(move one)
             std.sys.Net.set_broadcast(one, true)?
             std.sys.Net.bind(one, std.sys.SocketAddr.v4(ip, 0))?
+            // macOS sends a plain broadcast through one network whatever the socket is bound to,
+            // so ask the usual /24 broadcast address of each network as well.
+            let o = ip.octets()
+            let here = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([o[0], o[1], o[2], 255]), tilebox.ros.MNDP_PORT)
+            let _ = std.sys.Net.send_to(one, here, tilebox.ros.probe()) catch { std.sys.IoError { .. } => 0 }
             let _ = std.sys.Net.send_to(one, everyone, tilebox.ros.probe())?
         } catch { std.sys.IoError { .. } => {} }
     }

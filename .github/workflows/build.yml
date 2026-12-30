@@ -63,3 +63,58 @@ jobs:
           name: tilebox-windows
           path: out
           if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          clang --version
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_RELEASE/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_RELEASE"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Build for Apple Silicon and Intel
+        run: |
+          mkdir -p out
+          blood build tilebox.main -o out/tilebox-arm64
+          blood build tilebox.main --target macos-x64 -o out/tilebox-x64
+          lipo -create out/tilebox-arm64 out/tilebox-x64 -output out/tilebox
+          lipo -info out/tilebox
+      - name: Render the demo
+        run: |
+          blood build tilebox.shots.main -o out/shots
+          mkdir -p shots
+          for scene in home firewall signin; do out/shots "$scene" --headless-render "shots/$scene.png" --frames 20; done
+      - name: Package
+        run: sh packaging/macos/package.sh out/tilebox dist
+      - name: Start the app, on both processors
+        run: |
+          for arch in arm64 x86_64; do
+            arch "-$arch" dist/TileBox.app/Contents/MacOS/TileBox --demo > "$arch.log" 2>&1 &
+            pid=$!
+            sleep 12
+            if ! kill -0 "$pid"; then echo "TileBox stopped on $arch"; cat "$arch.log"; exit 1; fi
+            echo "TileBox runs on $arch"
+            cat "$arch.log"
+            screencapture -x "shots/window-$arch.png" || true
+            kill "$pid"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tilebox-macos
+          path: dist/TileBox.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-macos
+          path: shots

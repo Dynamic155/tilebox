@@ -251,7 +251,7 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
             v.text("t", "Open or run anything", s)
             v.space()
             let k = ink(mut v, c.faint, 11.5, ui.FACE_MEDIUM)
-            v.text("k", "Ctrl K", k)
+            v.text("k", if std.os.target() is .MacOs { "⌘ K" } else { "Ctrl K" }, k)
         }
         icon_button(mut v, c, "theme", "theme", "Switch colours", false, .Do(.Theme))
         button(mut v, c, "off", "Disconnect", .Ghost, .Hug, .Do(.Disconnect))
