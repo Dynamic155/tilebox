@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleExecutable</key><string>TileBox</string>
-    <key>CFBundleIconFile</key><string>TileBox</string>
+    <key>CFBundleExecutable</key><string>BloodBox</string>
+    <key>CFBundleIconFile</key><string>BloodBox</string>
     <key>CFBundleIdentifier</key><string>io.github.dynamic155.tilebox</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>TileBox</string>
+    <key>CFBundleName</key><string>BloodBox</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>TileBox looks for routers on your network and connects to them.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>BloodBox looks for routers on your network and connects to them.</string>
 </dict>
 </plist>

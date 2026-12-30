@@ -1,4 +1,4 @@
-/// Every RouterOS menu TileBox shows, described as data: where it lives, its columns and the form
+/// Every RouterOS menu BloodBox shows, described as data: where it lives, its columns and the form
 /// used to add or edit an entry.
 namespace tilebox.app
 

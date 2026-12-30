@@ -466,3 +466,113 @@ test "signing out forgets what belonged to the last router" {
     assert a.branches.is_empty()
     assert a.panes.is_empty()
 }
+
+test "BloodBox restores tiled workspaces on restart without saving session data" {
+    let a = online()
+    a.update(.Do(.Go(1)))
+    let pane = a.spaces[1].focus
+    a.update(.Split(pane, .Below))
+    a.update(.Show(a.spaces[1].focus, COMMAND))
+    a.update(.CommandText(a.spaces[1].focus, "/user add password=not-on-disk"))
+    a.update(.Ratio(a.arrange().dividers[0].node, 0.37))
+    a.update(.OpenMenu("/ip/pool"))
+    let want = a.spaces[1].tree.snapshot()
+    let focus = a.spaces[1].focus
+    assert a.settings_due
+    let encoded = std.json.encode(a.settings())
+    assert !encoded.contains("not-on-disk")
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(encoded)?)
+    b.update(.Demo)
+    b.pump_demo()
+    b.pump_demo()
+    assert b.space == 1
+    assert b.spaces[1].tree.snapshot() == want
+    assert b.spaces[1].focus == focus
+    assert screen_named(b, "/ip/pool") > 0
+    for p in b.panes { assert p.input.is_empty(); assert p.history.is_empty() }
+}
+
+test "demo layouts never replace a real router layout" {
+    let a = online()
+    a.update(.Close(a.spaces[0].focus))
+    let saved = a.settings()
+    let b = App.start()
+    b.apply(saved)
+    b.update(.Host("192.0.2.1"))
+    b.update(.Connect)
+    b.link_up()
+    let wire = std.bytes.Bytes.new()
+    tilebox.ros.push_sentence(mut wire, ["!done", ".tag=1"])
+    b.received(wire.view_of())
+    assert b.phase is .Online
+    assert b.spaces[0].tree.panes().len() == 3
+}
+
+test "an unanswered read backs off and eventually refreshes" {
+    let a = online()
+    a.now += 5000
+    a.update(.Tick)
+    assert a.feeds[INTERFACES].busy
+    a.now += REQUEST_TIMEOUT
+    a.update(.Tick)
+    assert a.feeds[INTERFACES].stale
+    assert a.feeds[INTERFACES].problem.contains("timed out")
+    assert !a.feeds[INTERFACES].busy
+    let retry = a.feeds[INTERFACES].retry_at
+    a.pump_demo()
+    // The late answer is no longer owned by this feed.
+    assert a.feeds[INTERFACES].stale
+    a.now = retry - 1
+    a.update(.Tick)
+    assert !a.feeds[INTERFACES].busy
+    a.now = retry
+    a.update(.Tick)
+    assert a.feeds[INTERFACES].busy
+    a.pump_demo()
+    assert !a.feeds[INTERFACES].stale
+    assert a.feeds[INTERFACES].failures == 0
+}
+
+test "a timed out write disconnects rather than silently retrying" {
+    let a = online()
+    go(mut a, 1)
+    a.update(.Add(pane_of(a, ADDRESSES)))
+    a.update(.FormValue(0, "10.20.0.1/24"))
+    a.update(.FormPick(1, "bridge"))
+    a.update(.FormSave)
+    a.update(.Back)
+    assert a.sheet is .Some(s) && s.saving
+    a.now += REQUEST_TIMEOUT
+    a.update(.Tick)
+    assert a.phase is .SignedOut
+    assert a.problem.contains("may have been applied")
+    assert a.client.tx.is_empty()
+}
+
+test "the TLS port is not mistaken for an encrypted connection" {
+    let a = App.start()
+    a.update(.Host("192.0.2.1"))
+    a.update(.Port("8729"))
+    a.update(.Connect)
+    assert a.phase is .SignedOut
+    assert !a.dial
+    assert a.problem.contains("API-SSL")
+}
+
+test "structured command reply secrets are hidden, case insensitive" {
+    let a = online()
+    go(mut a, 3)
+    let pane = a.spaces[3].focus
+    a.update(.CommandText(pane, "/interface/wireguard/print"))
+    a.update(.CommandRun(pane))
+    let .Some(p) = a.pane_at(pane) else { assert false; return }
+    let .Some(tag) = a.panes[p].running else { assert false; return }
+    let wire = std.bytes.Bytes.new()
+    tilebox.ros.push_sentence(mut wire, ["!re", "=Private-Key=never-show-this", "=name=wg0", ".tag=$tag"])
+    tilebox.ros.push_sentence(mut wire, ["!done", "=ret=unlabelled-secret", ".tag=$tag"])
+    a.received(wire.view_of())
+    let output = a.panes[p].output
+    assert output[output.len() - 2].text.contains("Private-Key=(hidden)")
+    for l in output { assert !l.text.contains("never-show-this"); assert !l.text.contains("unlabelled-secret") }
+}

@@ -266,3 +266,58 @@ pub fn Layout.drop_at(l: Layout, x: f32, y: f32) -> Option<(u32, Drop)> {
     }
     .None
 }
+
+/// A compact, portable preorder description. No internal node indices are persisted.
+@derive(std.Json, Eq)
+pub struct SavedNode {
+    pub kind: str
+    pub pane: u32 = 0
+    pub ratio: f32 = 0.5
+}
+
+pub const MAX_TILES: u64 = 64
+
+pub fn Tree.snapshot(t: Tree) -> Vec<SavedNode> {
+    let out: Vec<SavedNode> = []
+    if t.root is .Some(r) { t.snapshot_at(r, mut out) }
+    out
+}
+
+priv fn Tree.snapshot_at(t: Tree, at: u64, mut out: Vec<SavedNode>) {
+    match t.nodes[at] {
+        .Leaf(p) => out.push(SavedNode { kind: "pane", pane: p })
+        .Split { axis, ratio, a, b } => {
+            out.push(SavedNode { kind: if axis is .Row { "row" } else { "column" }, ratio })
+            t.snapshot_at(a, mut out)
+            t.snapshot_at(b, mut out)
+        }
+        .Free => {}
+    }
+}
+
+/// Reject malformed, oversized, duplicate or incomplete layouts before using them.
+pub fn Tree.restore(nodes: Vec<SavedNode>) -> Option<Tree> {
+    let t = Tree.new()
+    if nodes.is_empty() { return .Some(t) }
+    if nodes.len() > MAX_TILES * 2 - 1 { return .None }
+    let at: u64 = 0
+    let .Some(root) = t.restore_at(nodes, mut at) else { return .None }
+    if at != nodes.len() { return .None }
+    t.root = .Some(root)
+    .Some(t)
+}
+
+priv fn Tree.restore_at(mut t: Tree, nodes: Vec<SavedNode>, mut at: u64) -> Option<u64> {
+    if at >= nodes.len() { return .None }
+    let n = nodes[at]
+    at += 1
+    if n.kind == "pane" {
+        if n.pane == 0 || t.has(n.pane) { return .None }
+        return .Some(t.put(.Leaf(n.pane)))
+    }
+    if n.kind != "row" && n.kind != "column" { return .None }
+    if !(n.ratio >= MIN_RATIO && n.ratio <= 1.0 - MIN_RATIO) { return .None }
+    let .Some(a) = t.restore_at(nodes, mut at) else { return .None }
+    let .Some(b) = t.restore_at(nodes, mut at) else { return .None }
+    .Some(t.put(.Split { axis: if n.kind == "row" { .Row } else { .Column }, ratio: n.ratio, a, b }))
+}

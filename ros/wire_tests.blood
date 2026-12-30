@@ -74,3 +74,20 @@ test "replies carry their tag, rows and error text" {
     let .Some(.Trap { tag: _, message }) = c.next()? else { assert false; return }
     assert message == "no such item"
 }
+
+test "too many words in an unfinished sentence are refused" {
+    let d = Decoder {}
+    let bytes = std.bytes.Bytes.new()
+    for _i in 0..MAX_WORDS + 1 { bytes.push_byte(1); bytes.push_byte(65) }
+    d.feed(bytes.view_of())
+    let _result = d.next() catch { BadWire { reason } => { assert reason.contains("too many"); return } }
+    assert false
+}
+
+test "empty sentences do not hide the next valid reply" {
+    let d = Decoder {}
+    d.feed([0, 0, 0, 1, 65, 0])
+    let .Some(words) = d.next()? else { assert false; return }
+    assert words == ["A"]
+    assert d.next()? is .None
+}

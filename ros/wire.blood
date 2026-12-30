@@ -4,6 +4,9 @@ namespace tilebox.ros
 
 /// Longest word accepted from a router. Anything longer means the peer is not a RouterOS API.
 pub const MAX_WORD: u64 = 4_194_304
+pub const MAX_SENTENCE: u64 = 8_388_608
+pub const MAX_WORDS: u64 = 4096
+pub const MAX_BUFFER: u64 = 16_777_216
 
 /// The bytes received are not RouterOS API sentences.
 pub struct BadWire { pub reason: str }
@@ -83,9 +86,33 @@ pub fn push_sentence(mut out: std.bytes.Bytes, words: Vec<str>) {
 pub struct Decoder {
     priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
     priv at: u64 = 0
+    priv overflow: bool = false
+    priv words: Vec<str> = []
+    priv sentence_bytes: u64 = 0
 }
 
-pub fn Decoder.feed(mut d: Decoder, bytes: [u8]) { d.buf.push_bytes(bytes) }
+priv fn Decoder.compact(mut d: Decoder) {
+    if d.at == d.buf.len() || d.at > 65_536 {
+        let rest = d.buf.view_of()[d.at..].to_vec()
+        d.buf.clear()
+        d.buf.push_bytes(rest)
+        d.at = 0
+    }
+}
+
+pub fn Decoder.feed(mut d: Decoder, bytes: [u8]) {
+    if d.overflow { return }
+    d.compact()
+    if bytes.len() > MAX_BUFFER - d.buf.len() {
+        d.buf.clear()
+        d.words.clear()
+        d.sentence_bytes = 0
+        d.at = 0
+        d.overflow = true
+        return
+    }
+    d.buf.push_bytes(bytes)
+}
 
 @derive(Copy)
 priv struct Prefix { len: u64, size: u64 }
@@ -116,27 +143,24 @@ priv fn read_len(b: [u8], at: u64) -> Option<Prefix> fails { BadWire } {
 /// The next complete sentence, or `.None` until more bytes arrive. Bytes that are not UTF-8 are
 /// replaced, because RouterOS stores comments in whatever encoding the client used.
 pub fn Decoder.next(mut d: Decoder) -> Option<Vec<str>> fails { BadWire } {
-    let words: Vec<str> = []
-    let at = d.at
+    if d.overflow { fail BadWire { reason: "receive buffer is too large" } }
     while true {
-        let got = read_len(d.buf.view_of(), at)?
+        let got = read_len(d.buf.view_of(), d.at)?
         let .Some(p) = got else { return .None }
-        let from = at + p.size
-        if from + p.len > d.buf.len() { return .None }
-        at = from + p.len
+        let from = d.at + p.size
+        if p.size + p.len > MAX_SENTENCE - d.sentence_bytes { fail BadWire { reason: "sentence is too large" } }
+        if p.len > 0 && d.words.len() >= MAX_WORDS { fail BadWire { reason: "too many words in a sentence" } }
+        let end = from + p.len
+        if end > d.buf.len() { return .None }
+        d.at = end
         if p.len == 0 {
-            if words.is_empty() { d.at = at; continue }
-            d.at = at
-            // Drop what has been read once it dominates the buffer.
-            if d.at == d.buf.len() || d.at > 65_536 {
-                let rest = d.buf.view_of()[d.at..].to_vec()
-                d.buf.clear()
-                d.buf.push_bytes(rest)
-                d.at = 0
-            }
-            return .Some(words)
+            d.sentence_bytes = 0
+            if d.words.is_empty() { continue }
+            d.compact()
+            return .Some(std.mem.replace(mut d.words, []))
         }
-        words.push(std.text.from_utf8_lossy(d.buf.view_of()[from..at]))
+        d.sentence_bytes += p.size + p.len
+        d.words.push(std.text.from_utf8_lossy(d.buf.view_of()[from..end]))
     }
     .None
 }

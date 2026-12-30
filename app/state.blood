@@ -60,10 +60,14 @@ pub struct Detail { pub screen: u64, pub id: str }
 pub struct Feed {
     pub rows: Vec<tilebox.ros.Record> = []
     pub incoming: Vec<tilebox.ros.Record> = []
+    pub incoming_bytes: u64 = 0
+    pub read_again: bool = false
     pub loaded: bool = false
     pub busy: bool = false
     pub problem: str = ""
     pub read_at: u64 = 0
+    pub retry_at: u64 = 0
+    pub failures: u64 = 0
     /// Read again at the next chance, whatever its age.
     pub stale: bool = false
 }
@@ -104,6 +108,7 @@ pub struct Sheet {
     pub all: bool = false
     pub problem: str = ""
     pub saving: bool = false
+    pub verify_first: bool = false
     pub loading: bool = false
 }
 
@@ -145,7 +150,8 @@ priv enum Ask {
     Cancel
 }
 
-priv struct Pending { tag: u64, ask: Ask }
+priv struct Pending { tag: u64, ask: Ask, sent: u64 }
+pub const REQUEST_TIMEOUT: u64 = 15_000
 
 @derive(Copy, Eq)
 pub enum Action {
@@ -156,6 +162,7 @@ pub enum Action {
     ClosePane
     Zoom
     Balance
+    ResetLayouts
     Settings
     UseTheme(u64)
     Undo
@@ -247,6 +254,7 @@ pub struct App {
     pub settings_open: bool = false
     /// Set when the settings must be written to disk.
     pub settings_due: bool = false
+    pub layouts: Vec<SavedLayout> = []
     pub now: u64 = 0
     pub w: f32 = 1360.0
     pub h: f32 = 860.0
@@ -267,6 +275,7 @@ pub struct App {
     pub demo: Option<tilebox.ros.Sim> = .None
     /// Set when the network changed something, because only messages repaint the window by themselves.
     pub repaint: bool = false
+    pub last_reply: u64 = 0
     priv pending: Vec<Pending> = []
     priv since: u64 = 0
     priv ticked: u64 = 0
@@ -285,7 +294,7 @@ pub struct App {
     pub panes: Vec<Pane> = []
     pub spaces: Vec<Workspace> = []
     pub space: u64 = 0
-    priv last_pane: u32 = 0
+    pub last_pane: u32 = 0
     pub drag: Option<Drag> = .None
 
     pub sheet: Option<Sheet> = .None
@@ -298,6 +307,7 @@ pub struct App {
 pub const SIDEBAR: f32 = 188.0
 pub const TOPBAR: f32 = 48.0
 pub const GAP: f32 = 8.0
+pub const STATUSBAR: f32 = 28.0
 pub const ROW: f32 = 32.0
 
 pub fn App.start() -> App {
@@ -314,10 +324,13 @@ pub fn App.is_waiting(a: App) -> bool {
     false
 }
 
+/// Number of requests still awaiting a reply, including streaming commands.
+pub fn App.pending_count(a: App) -> u64 { a.pending.len() }
+
 /// The window area that holds panes.
 pub fn App.desk(a: App) -> tilebox.tile.Area {
     let w = a.w - SIDEBAR - GAP
-    let h = a.h - TOPBAR - GAP
+    let h = a.h - TOPBAR - GAP - STATUSBAR
     tilebox.tile.Area { x: SIDEBAR, y: TOPBAR, w: if w > 100.0 { w } else { 100.0 }, h: if h > 100.0 { h } else { 100.0 } }
 }
 
@@ -343,6 +356,12 @@ priv fn App.new_pane(mut a: App, screen: u64) -> u32 {
 }
 
 priv fn App.build_spaces(mut a: App) {
+    if a.restore_layout() { return }
+    a.default_spaces()
+}
+
+priv fn App.default_spaces(mut a: App) {
+    a.last_pane = 0
     a.panes.clear()
     a.spaces.clear()
     a.space = 0
@@ -389,6 +408,7 @@ pub fn App.say(mut a: App, text: str, tone: Tone) {
 
 priv fn App.reset_link(mut a: App) {
     a.client = tilebox.ros.Client.new()
+    a.last_reply = 0
     a.pending.clear()
     a.traffic.clear()
     a.branches.clear()
@@ -404,7 +424,7 @@ priv fn App.sign_in(mut a: App) {
     let user = a.user.clone()
     let pass = a.password.value.clone()
     let tag = a.client.login(user, pass)
-    a.pending.push(Pending { tag, ask: .Login })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Login })
 }
 
 /// The main loop calls this once the socket is connected.
@@ -412,6 +432,9 @@ pub fn App.link_up(mut a: App) { a.sign_in() }
 
 /// The connection failed or ended.
 pub fn App.link_lost(mut a: App, reason: str) {
+    a.keep_layout()
+    let uncertain = false
+    for p in a.pending { if p.ask is .Write { .. } { uncertain = true } }
     let was = a.phase
     a.repaint = true
     a.phase = .SignedOut
@@ -425,7 +448,7 @@ pub fn App.link_lost(mut a: App, reason: str) {
     a.panes.clear()
     a.spaces.clear()
     a.reset_link()
-    if !(was is .SignedOut) { a.problem = reason.clone() }
+    if !(was is .SignedOut) { a.problem = if uncertain { "A router change may have been applied before disconnecting. Reconnect and verify before retrying." } else { reason.clone() } }
 }
 
 /// Handles bytes from the router.
@@ -440,6 +463,7 @@ pub fn App.received(mut a: App, bytes: [u8]) {
             }
         }
         let .Some(e) = next else { return }
+        a.last_reply = a.now
         a.on_event(e)
         if a.phase is .SignedOut { return }
     }
@@ -483,7 +507,7 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
         .Fatal(text) => a.link_lost(if text.is_empty() { "The router closed the session." } else { "The router closed the session: $text" })
         .Row { tag, rec } => {
             match a.ask_of(tag) {
-                .Some(.Read(feed)) => a.feeds[feed].incoming.push(rec.clone())
+                .Some(.Read(feed)) => a.collect_row(feed, tag, rec)
                 .Some(.Look(path)) => {
                     if a.branch_at(path) is .Some(b) && rec.get("type") == "child" {
                         a.branches[b].kids.push(Kid { name: rec.get("name"), kind: if rec.get("node-type") == "path" { "dir" } else { rec.get("node-type") } })
@@ -495,7 +519,7 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                     for p in rec.pairs {
                         if p.key == ".section" || p.value.is_empty() { continue }
                         if !text.is_empty() { text.push("  ") }
-                        text.push("${p.key}=${p.value}")
+                        text.push("${p.key}=${if secret_key(p.key) { "(hidden)" } else { p.value }}")
                     }
                     a.print(pane, text, .Quiet)
                 }
@@ -507,13 +531,16 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
             match a.take_pending(tag) {
                 .Some(.Login) => a.link_lost("Sign-in failed. Check the user name and password.")
                 .Some(.Read(feed)) => {
-                    a.feeds[feed].busy = false
-                    a.feeds[feed].incoming.clear()
-                    a.feeds[feed].problem = message.clone()
+                    a.fail_read(feed, message)
                 }
-                .Some(.Write { sheet, .. }) => {
-                    if sheet && a.sheet is .Some(_) {
-                        a.edit_sheet_problem(message)
+                .Some(.Write { screen, sheet, .. }) => {
+                    if screen == EVERYTHING { a.reread() } else { a.invalidate_feed(screen); a.read(screen) }
+                    if sheet && a.sheet is .Some(s) {
+                        let next = s.clone()
+                        next.problem = "A change was refused: $message. Other changes may have succeeded; reopen to verify."
+                        next.verify_first = true
+                        a.sheet = .Some(next)
+                        a.finish_sheet_write()
                     } else {
                         a.say("The router refused: $message", .Bad)
                     }
@@ -546,11 +573,9 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                 }
                 .Some(.Read(feed)) => a.finish_read(feed)
                 .Some(.Write { screen, done, sheet }) => {
-                    if screen == EVERYTHING { a.reread() } else { a.read(screen) }
-                    if done.is_empty() { return }
-                    if sheet && a.sheet is .Some(s) && !s.problem.is_empty() { return }
-                    if sheet { a.sheet = .None }
-                    a.say(done, .Good)
+                    if screen == EVERYTHING { a.reread() } else { a.invalidate_feed(screen); a.read(screen) }
+                    if sheet { a.finish_sheet_write(); return }
+                    if !done.is_empty() { a.say(done, .Good) }
                 }
                 .Some(.Look(path)) => {
                     if a.branch_at(path) is .Some(b) { a.branches[b].loaded = true }
@@ -560,12 +585,25 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                 .Some(.Cancel) => {}
                 .Some(.Command(pane)) => {
                     a.finish_run(pane)
-                    a.print(pane, if rec.has("ret") { "Done: ${rec.get("ret")}" } else { "Done" }, .Good)
+                    a.print(pane, if rec.has("ret") { "Done (unlabelled return value hidden)" } else { "Done" }, .Good)
                 }
                 .None => {}
             }
         }
     }
+}
+
+priv fn App.finish_sheet_write(mut a: App) {
+    for p in a.pending { if p.ask is .Write { sheet: true, .. } { return } }
+    let .Some(s) = a.sheet else { return }
+    if !s.problem.is_empty() {
+        let next = s.clone()
+        next.saving = false
+        a.sheet = .Some(next)
+        return
+    }
+    a.sheet = .None
+    a.say("Changes confirmed by the router", .Good)
 }
 
 priv fn App.edit_sheet_problem(mut a: App, message: str) {
@@ -595,13 +633,15 @@ priv fn App.remember(mut a: App) {
 // Reading
 
 priv fn App.read(mut a: App, feed: u64) {
-    if a.feeds[feed].busy { return }
+    if a.feeds[feed].busy || a.now < a.feeds[feed].retry_at { return }
     let path = a.screens[feed].path.clone()
     if path.is_empty() { return }
     let tag = a.client.send(["$path/print"])
     a.feeds[feed].busy = true
     a.feeds[feed].incoming.clear()
-    a.pending.push(Pending { tag, ask: .Read(feed) })
+    a.feeds[feed].incoming_bytes = 0
+    a.feeds[feed].read_again = false
+    a.pending.push(Pending { tag, sent: a.now, ask: .Read(feed) })
 }
 
 /// Reads every menu that is visible and due.
@@ -609,7 +649,10 @@ priv fn App.refresh(mut a: App) {
     let due: Vec<u64> = [IDENTITY, INTERFACES]
     for t in a.arrange().tiles {
         if a.pane_at(t.pane) is .Some(p) {
-            for f in feeds(a.panes[p].screen) { if !due.contains(f) { due.push(f) } }
+            let screen = a.panes[p].screen
+            if screen == MENUS { a.look("") }
+            if a.screens[screen].found { a.look(a.screens[screen].path.clone()) }
+            for f in feeds(screen) { if !due.contains(f) { due.push(f) } }
         }
     }
     for f in due {
@@ -618,13 +661,53 @@ priv fn App.refresh(mut a: App) {
     }
 }
 
+/// Bound a read response as well as individual wire sentences. Large tables must not
+/// exhaust memory; reject the incomplete snapshot instead of displaying a truncated list.
+priv fn App.collect_row(mut a: App, feed: u64, tag: u64, rec: tilebox.ros.Record) {
+    let size: u64 = 0
+    for p in rec.pairs { size += p.key.len() + p.value.len() + 64 }
+    if a.feeds[feed].incoming.len() >= 50_000 || size > 33_554_432 - a.feeds[feed].incoming_bytes {
+        let _ = a.take_pending(tag)
+        a.fail_read(feed, "Table exceeds the response size limit. No incomplete snapshot was applied.")
+        let cancel = a.client.send(["/cancel", "=tag=$tag"])
+        a.pending.push(Pending { tag: cancel, sent: a.now, ask: .Cancel })
+        return
+    }
+    a.feeds[feed].incoming_bytes += size
+    a.feeds[feed].incoming.push(rec.clone())
+}
+
+priv fn App.invalidate_feed(mut a: App, feed: u64) {
+    a.feeds[feed].stale = true
+    if a.feeds[feed].busy { a.feeds[feed].read_again = true }
+}
+
+/// Exponential backoff for failed or timed-out read-only operations. Retain the prior snapshot
+/// but flag it as stale. Never retry an uncertain write.
+priv fn App.fail_read(mut a: App, feed: u64, problem: str) {
+    let failures = std.num.min(a.feeds[feed].failures + 1, 5)
+    let delay = std.num.min(1000u64 << failures, 30_000)
+    a.feeds[feed].busy = false
+    a.feeds[feed].incoming.clear()
+    a.feeds[feed].incoming_bytes = 0
+    a.feeds[feed].read_again = false
+    a.feeds[feed].problem = problem.clone()
+    a.feeds[feed].stale = true
+    a.feeds[feed].failures = failures
+    a.feeds[feed].retry_at = a.now + delay
+}
+
 priv fn App.finish_read(mut a: App, feed: u64) {
     a.feeds[feed].rows = std.mem.replace(mut a.feeds[feed].incoming, [])
     a.feeds[feed].loaded = true
     a.feeds[feed].busy = false
     a.feeds[feed].problem = ""
     a.feeds[feed].read_at = a.now
-    a.feeds[feed].stale = false
+    a.feeds[feed].retry_at = 0
+    a.feeds[feed].failures = 0
+    a.feeds[feed].stale = a.feeds[feed].read_again
+    a.feeds[feed].read_again = false
+    a.feeds[feed].incoming_bytes = 0
     if a.screens[feed].found { a.shape(feed) }
     if feed == INTERFACES {
         a.measure()
@@ -693,7 +776,7 @@ pub fn App.rows_of(a: App, p: u64) -> Vec<u64> {
     for i in 0..rows.len() {
         if want.is_empty() { out.push(i); continue }
         for q in rows[i].pairs {
-            if std.text.ascii_lower_str(q.value).contains(want) { out.push(i); break }
+            if !secret_key(q.key) && std.text.ascii_lower_str(q.value).contains(want) { out.push(i); break }
         }
     }
     if pane.sort is .Some(c) && c < a.screens[pane.screen].columns.len() {
@@ -730,8 +813,9 @@ pub fn App.label_of(a: App, screen: u64, r: tilebox.ros.Record) -> str {
 // Writing
 
 priv fn App.write(mut a: App, screen: u64, words: Vec<str>, done: str, sheet: bool) {
+    if !(a.phase is .Online) { return }
     let tag = a.client.send(words)
-    a.pending.push(Pending { tag, ask: .Write { screen, done: done.clone(), sheet } })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Write { screen, done: done.clone(), sheet } })
 }
 
 /// The menu's `set` arguments, or its `add` arguments when there is no difference.
@@ -774,7 +858,7 @@ priv fn App.open_sheet(mut a: App, screen: u64, id: str, purpose: Purpose) {
 
 priv fn App.save_sheet(mut a: App) {
     let .Some(open) = a.sheet else { return }
-    if open.saving || open.loading { return }
+    if open.saving || open.loading || open.verify_first { return }
     let s = open.clone()
     let screen = s.screen
     let words: Vec<str> = []
@@ -840,7 +924,7 @@ priv fn App.look(mut a: App, path: str) {
     let words: Vec<str> = ["/console/inspect", "=request=child"]
     if !path.is_empty() { let rest = path[1..].clone(); words.push("=path=${rest.replace("/", ",")}") }
     let tag = a.client.send(words)
-    a.pending.push(Pending { tag, ask: .Look(path.clone()) })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Look(path.clone()) })
 }
 
 /// Fills in a branch from the built-in list, for RouterOS 6.
@@ -914,16 +998,22 @@ priv fn App.arrive(mut a: App, pane: u32, path: str) {
 }
 
 /// Shows the menu at `path` in a pane, building its screen the first time.
-priv fn App.open_menu(mut a: App, path: str) {
+pub fn App.get_menu_screen(mut a: App, path: str) -> u64 {
     for i in 1..a.screens.len() {
-        if a.screens[i].path == path && i != IDENTITY && i != RESOURCE { a.open_pane(i); return }
+        if a.screens[i].path == path && i != IDENTITY && i != RESOURCE { return i }
     }
     a.screens.push(Screen {
         title: tilebox.ros.title_of(path), noun: "entry", about: path.clone(), icon: "list", path: path.clone(), found: true
     })
     a.feeds.push(Feed {})
-    a.open_pane(a.screens.len() - 1)
+    a.screens.len() - 1
+}
+
+priv fn App.open_menu(mut a: App, path: str) {
+    let screen = a.get_menu_screen(path)
+    a.open_pane(screen)
     if a.branch_at(path) is .Some(b) && a.branches[b].loaded { a.learned(path) } else { a.look(path) }
+    a.keep_layout()
 }
 
 /// Decides how a built screen looks once its rows are known.
@@ -936,7 +1026,7 @@ priv fn App.shape(mut a: App, screen: u64) {
 }
 
 priv fn App.reread(mut a: App) {
-    for i in 0..a.feeds.len() { a.feeds[i].stale = true }
+    for i in 0..a.feeds.len() { a.invalidate_feed(i) }
     a.refresh()
 }
 
@@ -945,7 +1035,7 @@ priv fn App.reread(mut a: App) {
 priv fn App.ask_hints(mut a: App, i: u64) {
     let .Some(open) = a.sheet else { return }
     let s = open.clone()
-    if i >= s.fields.len() { return }
+    if i >= s.fields.len() || secret_key(s.fields[i].key) { return }
     if s.open is .Some(o) && o == i { s.open = .None; a.sheet = .Some(s); return }
     let verb = match s.purpose { .Add => "/add", .Run => "", _ => "/set" }
     let line = "${s.path}$verb ${s.fields[i].key}="
@@ -954,7 +1044,7 @@ priv fn App.ask_hints(mut a: App, i: u64) {
     s.hinting = true
     a.sheet = .Some(s)
     let tag = a.client.send(["/console/inspect", "=request=completion", "=input=$line"])
-    a.pending.push(Pending { tag, ask: .Hint(i) })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Hint(i) })
 }
 
 priv fn App.add_hint(mut a: App, i: u64, rec: tilebox.ros.Record) {
@@ -978,8 +1068,9 @@ priv fn App.end_hints(mut a: App) {
 // Commands
 
 /// Whether an attribute holds a password or a key.
-pub fn secret_key(key: str) -> bool {
-    key.contains("password") || key.contains("secret") || key.contains("private-key") || key.contains("passphrase") || key == "key" || key.contains("preshared")
+pub fn secret_key(raw: str) -> bool {
+    let key = std.text.ascii_lower_str(raw)
+    key.contains("password") || key.contains("secret") || key.contains("private-key") || key.contains("passphrase") || key == "key" || key.contains("preshared") || key.contains("pre-shared") || key.contains("token") || key.contains("community")
 }
 
 /// Words that are never repeated on screen.
@@ -1025,14 +1116,14 @@ priv fn App.send_run(mut a: App, pane: u32, words: Vec<str>) {
     let tag = a.client.send(words)
     a.panes[p].running = .Some(tag)
     a.panes[p].scroll = 0.0
-    a.pending.push(Pending { tag, ask: .Command(pane) })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Command(pane) })
 }
 
 priv fn App.stop_run(mut a: App, pane: u32) {
     let .Some(p) = a.pane_at(pane) else { return }
     let .Some(run) = a.panes[p].running else { return }
     let tag = a.client.send(["/cancel", "=tag=$run"])
-    a.pending.push(Pending { tag, ask: .Cancel })
+    a.pending.push(Pending { tag, sent: a.now, ask: .Cancel })
 }
 
 /// Opens the form for a command. `id` is the entry it applies to, if any.
@@ -1160,6 +1251,7 @@ pub fn App.entries(a: App) -> Vec<Entry> {
     all.push(Entry { label: "Split below", icon: "below", action: .SplitBelow })
     all.push(Entry { label: "Zoom pane", icon: "zoom", action: .Zoom })
     all.push(Entry { label: "Even out panes", icon: "even", action: .Balance })
+    all.push(Entry { label: "Reset all four workspaces to defaults", icon: "space", action: .ResetLayouts })
     all.push(Entry { label: "Close pane", icon: "xmark", action: .ClosePane })
     all.push(Entry { label: "Settings", icon: "settings", action: .Settings })
     let looks = themes()
@@ -1195,6 +1287,7 @@ priv fn App.open_pane(mut a: App, screen: u64) {
         a.refresh()
         return
     }
+    if a.spaces[a.space].tree.panes().len() >= tilebox.tile.MAX_TILES { a.say("This workspace has reached its pane limit.", .Warn); return }
     let id = a.new_pane(screen)
     let desk = a.desk()
     let _ = a.spaces[a.space].tree.insert_auto(id, desk)
@@ -1228,6 +1321,8 @@ priv fn App.close(mut a: App, id: u32) {
 
 priv fn App.split(mut a: App, id: u32, side: tilebox.tile.Side) {
     if a.spaces.is_empty() { return }
+    if a.spaces[a.space].tree.panes().len() >= tilebox.tile.MAX_TILES { a.say("This workspace has reached its pane limit.", .Warn); return }
+    if !a.spaces[a.space].tree.is_empty() && !a.spaces[a.space].tree.has(id) { return }
     let fresh = a.new_pane(LAUNCHER)
     a.spaces[a.space].zoom = false
     let _ = a.spaces[a.space].tree.insert(fresh, id, side)
@@ -1241,10 +1336,14 @@ priv fn App.use_theme(mut a: App, i: u64) {
 }
 
 /// The settings to keep.
-pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone() } }
+pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), layouts: a.layouts.clone() } }
 
 /// Applies settings read from disk.
-pub fn App.apply(mut a: App, s: Settings) { a.theme = theme_index(s.theme) }
+pub fn App.apply(mut a: App, s: Settings) {
+    a.theme = theme_index(s.theme)
+    a.layouts.clear()
+    for l in s.layouts { if a.layouts.len() < 16 && valid_layout(l) { a.layouts.push(l.clone()) } }
+}
 
 priv fn App.act(mut a: App, action: Action) {
     a.palette = .None
@@ -1258,13 +1357,52 @@ priv fn App.act(mut a: App, action: Action) {
         .ClosePane => a.close(cur)
         .Zoom => { a.spaces[a.space].zoom = !a.spaces[a.space].zoom; a.refresh() }
         .Balance => a.spaces[a.space].tree.balance()
+        .ResetLayouts => {
+            for p in a.panes { if p.running is .Some(_) { a.say("Stop running commands before resetting workspaces.", .Warn); return } }
+            a.default_spaces()
+            a.detail = .None
+            a.sheet = .None
+            a.visit = .None
+            a.drag = .None
+            a.refresh()
+            a.say("Restored default workspaces", .Good)
+        }
         .Settings => a.settings_open = true
         .UseTheme(i) => a.use_theme(i)
         .Undo => a.write(EVERYTHING, ["/undo"], "Undid the last change", false)
         .Redo => a.write(EVERYTHING, ["/redo"], "Redid the change", false)
         .Menu(i) => { let list = tilebox.ros.menus(); if i < list.len() { a.open_menu(list[i]) } }
         .Tool(i) => a.open_run(TOOLS[i].0, "")
-        .Disconnect => { a.link_lost(""); a.problem = "" }
+        .Disconnect => a.link_lost("")
+    }
+}
+
+/// Expire finite requests independently of the TCP connection. Commands may intentionally run
+/// indefinitely; their explicit stop requests have a deadline.
+priv fn App.expire_requests(mut a: App) {
+    let expired: Vec<u64> = []
+    for p in a.pending {
+        if !(p.ask is .Command(_)) && a.now >= p.sent + REQUEST_TIMEOUT { expired.push(p.tag) }
+    }
+    for tag in expired {
+        match a.take_pending(tag) {
+            .Some(.Read(feed)) => {
+                a.fail_read(feed, "Request timed out; retrying after a short delay.")
+                let cancel = a.client.send(["/cancel", "=tag=$tag"])
+                a.pending.push(Pending { tag: cancel, sent: a.now, ask: .Cancel })
+            }
+            .Some(.Write { .. }) => {
+                a.link_lost("A router change was not confirmed. It may have been applied. Reconnect and verify before retrying.")
+                return
+            }
+            .Some(.Look(path)) => {
+                a.guess(path)
+                a.say("Menu inspection timed out. Using the built-in menu list.", .Warn)
+            }
+            .Some(.Hint(_)) => a.end_hints()
+            .Some(.Cancel) => a.say("The router did not confirm cancellation.", .Warn)
+            _ => {}
+        }
     }
 }
 
@@ -1282,6 +1420,8 @@ priv fn App.tick(mut a: App) {
         return
     }
     if a.phase is .Online {
+        a.expire_requests()
+        if !(a.phase is .Online) { return }
         if a.demo is .Some(sim) {
             let next = sim.clone_state()
             next.advance(std.num.min(a.now - std.num.min(a.ticked, a.now), 1000))
@@ -1299,6 +1439,10 @@ priv fn port_ok(text: str) -> bool {
 
 /// Applies one message.
 pub fn App.update(mut a: App, msg: Msg) {
+    if a.sheet is .Some(s) && s.saving {
+        if !(msg is .Tick | .Resized(_, _) | .Do(.Disconnect)) { return }
+    }
+    let remember = msg is .Do(_) | .Focus(_) | .Show(_, _) | .Close(_) | .Split(_, _) | .FocusSide(_) | .MoveSide(_) | .Grow(_, _) | .Ratio(_, _) | .DropPane(_, _, _) | .OpenMenu(_) | .FormSave | .PaletteRun | .PaletteAt(_)
     match msg {
         .Tick => a.tick()
         .Resized(w, h) => { a.w = w; a.h = h }
@@ -1311,6 +1455,7 @@ pub fn App.update(mut a: App, msg: Msg) {
             a.host = a.host.trim().clone()
             if a.host.is_empty() { a.problem = "Enter the router's address."; return }
             if !port_ok(a.port) { a.problem = "The port must be a number from 1 to 65535."; return }
+            if (std.num.parse_u64(a.port) ?? 0) == 8729 { a.problem = "API-SSL is not supported. Use the plain API only through a trusted management network or VPN."; return }
             a.reset_link()
             a.problem = ""
             a.phase = .Connecting
@@ -1327,7 +1472,7 @@ pub fn App.update(mut a: App, msg: Msg) {
             let sim = tilebox.ros.Sim.office()
             a.demo = .Some(sim)
             let tag = a.client.login("admin", "")
-            a.pending.push(Pending { tag, ask: .Login })
+            a.pending.push(Pending { tag, sent: a.now, ask: .Login })
         }
         .Cancel => { a.link_lost(""); a.problem = "" }
         .UseSaved(i) => {
@@ -1547,6 +1692,7 @@ pub fn App.update(mut a: App, msg: Msg) {
         .PaletteRun => a.run_entry(a.palette_at)
         .PaletteAt(i) => a.run_entry(i)
     }
+    if remember { a.keep_layout() }
 }
 
 priv fn App.run_entry(mut a: App, i: u64) {
@@ -1558,7 +1704,7 @@ priv fn App.change_sheet(mut a: App, i: u64, text: str, picked: bool) {
     if a.sheet is .Some(s) {
         let next = s.clone()
         if i < next.values.len() { next.values[i] = text.clone() }
-        next.problem = ""
+        if !next.verify_first { next.problem = "" }
         if picked { next.open = .None }
         a.sheet = .Some(next)
     }

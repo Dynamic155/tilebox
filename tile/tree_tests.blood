@@ -90,3 +90,24 @@ test "the middle of a pane swaps and its edges dock" {
     assert e is .Dock(.Right)
     assert l.drop_at(2000.0, 10.0) is .None
 }
+
+test "saved trees preserve nesting, order and split ratios" {
+    let t = Tree.new()
+    assert t.insert(1, 1, .Right)
+    assert t.insert(2, 1, .Right)
+    assert t.insert(3, 2, .Below)
+    t.set_ratio(0, 0.35)
+    let saved = t.snapshot()
+    let text = std.json.encode(saved)
+    let .Some(restored) = Tree.restore(std.json.decode<Vec<SavedNode>>(text)?) else { assert false; return }
+    assert saved == restored.snapshot()
+    let space = Area { x: 0.0, y: 0.0, w: 1000.0, h: 700.0 }
+    assert t.layout(space, 8.0).tiles == restored.layout(space, 8.0).tiles
+}
+
+test "invalid saved trees are refused" {
+    assert Tree.restore([SavedNode { kind: "row" }, SavedNode { kind: "pane", pane: 1 }]) is .None
+    assert Tree.restore([SavedNode { kind: "row" }, SavedNode { kind: "pane", pane: 1 }, SavedNode { kind: "pane", pane: 1 }]) is .None
+    assert Tree.restore([SavedNode { kind: "row", ratio: 9.0 }, SavedNode { kind: "pane", pane: 1 }, SavedNode { kind: "pane", pane: 2 }]) is .None
+    assert Tree.restore([SavedNode { kind: "pane", pane: 1 }, SavedNode { kind: "pane", pane: 2 }]) is .None
+}

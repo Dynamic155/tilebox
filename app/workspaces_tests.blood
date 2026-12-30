@@ -1,0 +1,32 @@
+namespace tilebox.app
+
+priv fn example_layout() -> SavedLayout {
+    SavedLayout { demo: true, active: 1, spaces: [
+        SavedSpace { name: "Home", focus: 1, panes: [SavedPane { id: 1, screen: OVERVIEW }], nodes: [tilebox.tile.SavedNode { kind: "pane", pane: 1 }] }
+        SavedSpace { name: "Network", focus: 2, panes: [SavedPane { id: 2, screen: SHOWN, path: "/ip/pool" }], nodes: [tilebox.tile.SavedNode { kind: "pane", pane: 2 }] }
+        SavedSpace { name: "Firewall" }
+        SavedSpace { name: "Lab" }
+    ] }
+}
+
+test "workspace layout references and paths are validated before restoration" {
+    let l = example_layout()
+    assert valid_layout(l)
+    l.spaces[1].panes[0].path = "/ip/pool\n/remove"
+    assert !valid_layout(l)
+    l.spaces[1].panes[0].path = "/ip/pool"
+    l.spaces[1].panes[0].id = 1
+    assert !valid_layout(l)
+    l.spaces[1].panes[0].id = 2
+    l.spaces[1].focus = 75
+    assert !valid_layout(l)
+}
+
+test "layout settings round-trip with empty spaces and discovered menus" {
+    let l = example_layout()
+    let settings = Settings { layouts: [l.clone()] }
+    let decoded = std.json.decode<Settings>(std.json.encode(settings))?
+    assert decoded.layouts.len() == 1
+    assert decoded.layouts[0] == l
+    assert valid_layout(decoded.layouts[0])
+}

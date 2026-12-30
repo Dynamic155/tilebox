@@ -112,7 +112,7 @@ pub fn scene(name: str) -> tilebox.app.App {
 }
 
 priv fn shell(_a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
-    sh.window_with(ui.app.MAIN, "TileBox", ui.app.WindowSpec {
+    sh.window_with(ui.app.MAIN, "BloodBox", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 } }, capacity: 4096
     })
 }

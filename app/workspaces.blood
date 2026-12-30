@@ -1,0 +1,115 @@
+/// Only window structure is persisted. Router data, selections, passwords, command text and history
+/// are deliberately absent. A layout is scoped to a router endpoint and login (or the demo).
+namespace tilebox.app
+
+@derive(std.Json, Eq)
+pub struct SavedPane {
+    pub id: u32
+    pub screen: u64
+    pub path: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct SavedSpace {
+    pub name: str
+    pub nodes: Vec<tilebox.tile.SavedNode> = []
+    pub panes: Vec<SavedPane> = []
+    pub focus: u32 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct SavedLayout {
+    pub host: str = ""
+    pub port: str = ""
+    pub user: str = ""
+    pub demo: bool = false
+    pub active: u64 = 0
+    pub spaces: Vec<SavedSpace> = []
+}
+
+priv fn App.layout_matches(a: App, l: SavedLayout) -> bool {
+    if a.demo is .Some(_) { return l.demo }
+    !l.demo && l.host == a.host && l.port == a.port && l.user == a.user
+}
+
+/// Capture all four workspaces, not just the selected tab.
+pub fn App.keep_layout(mut a: App) {
+    if !(a.phase is .Online) || a.spaces.len() != 4 { return }
+    let demo = a.demo is .Some(_)
+    let l = SavedLayout {
+        host: if demo { "" } else { a.host.clone() }
+        port: if demo { "" } else { a.port.clone() }
+        user: if demo { "" } else { a.user.clone() }
+        demo, active: a.space
+    }
+    for s in a.spaces {
+        let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus }
+        for id in s.tree.panes() {
+            let .Some(i) = a.pane_at(id) else { return }
+            let p = a.panes[i]
+            let screen = a.screens[p.screen]
+            saved.panes.push(SavedPane { id, screen: if screen.found { SHOWN } else { p.screen }, path: if screen.found { screen.path.clone() } else { "" } })
+        }
+        l.spaces.push(saved)
+    }
+    for old in a.layouts { if a.layout_matches(old) && old == l { return } }
+    let next: Vec<SavedLayout> = [l]
+    for old in a.layouts {
+        if !a.layout_matches(old) && next.len() < 16 { next.push(old.clone()) }
+    }
+    a.layouts = next
+    a.settings_due = true
+}
+
+priv fn valid_menu_path(path: str) -> bool {
+    if !path.starts_with("/") || path.len() < 2 || path.len() > 512 || path.ends_with("/") || path.contains("//") { return false }
+    for c in path.chars() {
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 47 || c == 45 || c == 95 || c == 46) { return false }
+    }
+    true
+}
+
+/// Validate every tree and pane reference before creating any live state.
+pub fn valid_layout(l: SavedLayout) -> bool {
+    if l.spaces.len() != 4 || l.active >= l.spaces.len() { return false }
+    let ids: Vec<u32> = []
+    let names: Vec<str> = ["Home", "Network", "Firewall", "Lab"]
+    for k in 0..l.spaces.len() {
+        let s = l.spaces[k]
+        if s.name != names[k] || s.panes.len() > tilebox.tile.MAX_TILES { return false }
+        let .Some(tree) = tilebox.tile.Tree.restore(s.nodes) else { return false }
+        let leaves = tree.panes()
+        if leaves.len() != s.panes.len() { return false }
+        if !(tree.has(s.focus) || (tree.is_empty() && s.focus == 0)) { return false }
+        for p in s.panes {
+            if p.id == 0 || p.id > 1_000_000 || ids.contains(p.id) || !leaves.contains(p.id) { return false }
+            if p.screen >= SHOWN && (p.screen != SHOWN || !valid_menu_path(p.path)) { return false }
+            if p.screen < SHOWN && !p.path.is_empty() { return false }
+            ids.push(p.id)
+        }
+    }
+    true
+}
+
+/// Restores a validated layout; unknown RouterOS menus are rediscovered on the new connection.
+pub fn App.restore_layout(mut a: App) -> bool {
+    let saved: Option<SavedLayout> = .None
+    for l in a.layouts {
+        if a.layout_matches(l) && valid_layout(l) { saved = .Some(l.clone()); break }
+    }
+    let .Some(l) = saved else { return false }
+    a.panes.clear()
+    a.spaces.clear()
+    a.last_pane = 0
+    for s in l.spaces {
+        let .Some(tree) = tilebox.tile.Tree.restore(s.nodes) else { return false }
+        for p in s.panes {
+            let screen = if p.screen < SHOWN { p.screen } else { a.get_menu_screen(p.path) }
+            a.panes.push(Pane { id: p.id, screen })
+            a.last_pane = std.num.max(a.last_pane, p.id)
+        }
+        a.spaces.push(Workspace { name: s.name.clone(), tree, focus: s.focus })
+    }
+    a.space = l.active
+    true
+}

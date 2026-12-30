@@ -109,4 +109,7 @@ pub fn theme_index(id: str) -> u64 {
 
 /// What the settings file holds.
 @derive(std.Json, Eq)
-pub struct Settings { pub theme: str = "midnight" }
+pub struct Settings {
+    pub theme: str = "midnight"
+    pub layouts: Vec<SavedLayout> = []
+}
