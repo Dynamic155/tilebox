@@ -1,6 +1,6 @@
 # BloodBox
 
-Formerly TileBox. See [the 0.4.0 interface preview](CHANGELOG.md).
+Formerly TileBox. See [the 0.5.0 Lab preview](CHANGELOG.md).
 
 A desktop manager for MikroTik RouterOS devices with tiling panes, written in [Blood](https://github.com/anomalyco/blood).
 
@@ -62,7 +62,7 @@ No revocation/OCSP validation is implemented in this preview. Keep the OpenSSL d
 
 ## Get it
 
-Download the latest experimental build from [GitHub Releases](../../releases). Unreleased CI builds are available from the [Build workflow](../../actions/workflows/build.yml). Choose **Try the demo** to look around without a router.
+Download the latest experimental build from [GitHub Releases](../../releases). Unreleased CI builds are available from the [Build workflow](../../actions/workflows/build.yml). Choose **Router lab** on the login screen to start a simulated router without hardware.
 
 - **Windows:** download and extract `BloodBox-windows-x64.zip` and run `bloodbox.exe`. The program is not signed, so Windows may ask before running it.
 - **macOS 15 or newer, Apple Silicon or Intel:** download and open `BloodBox-macos-universal.dmg` and drag BloodBox to Applications. The app is not notarized by Apple, so the first start is blocked. Open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**. Allow local network access when asked, or no routers will be found.
@@ -70,6 +70,46 @@ Download the latest experimental build from [GitHub Releases](../../releases). U
 - **Linux x86-64 (Ubuntu 24.04 baseline):** download `BloodBox-linux-x64.tar.gz`, extract it, and run `./bloodbox --demo` from the extracted folder. See [Linux installation](packaging/linux/INSTALL.md) for runtime dependencies. The package includes wgpu-native.
 
 Each release also includes `SHA256SUMS.txt` to verify the three downloads.
+
+## Router Lab — local testing
+
+From a signed-out session, click **Router lab**. Each of the four built-in fixtures
+(Office gateway, Branch office, Clean router, ISP edge) uses the normal RouterOS
+API codec and independent in-memory simulator state. Create another router tab
+to run more than one fixture alongside real-router sessions. Simulator configuration
+edits are in memory and disappear on disconnect. Layouts and configuration snapshots
+are scoped by preset (the existing office demo settings are retained). The ISP fixture
+is a large synthetic data set, not a packet-level ISP network emulator.
+
+### Genuine RouterOS CHR (experimental)
+
+1. Install a trusted QEMU build with graphical console support on your computer.
+2. Click **Open MikroTik CHR downloads**, choose the official **x86-64 RAW disk**
+   image, download it in your browser and extract the ZIP. No RouterOS or QEMU
+   binaries are redistributed or installed by BloodBox.
+3. Enter the absolute paths to the QEMU executable (`qemu-system-x86_64` or
+   `qemu-system-x86_64.exe`) and extracted `.img`, then click **Start disposable CHR**.
+4. Use QEMU's graphical/serial console to complete RouterOS initial setup. Set a
+   strong lab password, ensure the guest has a suitable address (QEMU's usual
+   user-net guest address is 10.0.2.15), and configure the API service. Verified
+   API-SSL requires a certificate with the localhost IP SAN and a CA PEM on the host.
+5. Click **Open local CHR login** to pre-fill 127.0.0.1:18729 and select a trusted CA.
+   For testing plain API on this isolated loopback connection only, explicitly
+   select Plain API (18728) and enable that service in the guest.
+6. Disconnect, reopen Router lab and click **Stop VM · discard changes** (or exit
+   BloodBox). The VM is a disposable snapshot; no persistent virtual disk edits
+   are retained. Closing the QEMU window or rebooting the guest stops the VM too.
+
+The launcher uses QEMU software x86 emulation (TCG), a temporary snapshot,
+512 MiB RAM, two vCPUs and restricted user-mode networking. The only configured
+host forwards bind to loopback ports 18728 (API) and 18729 (API-SSL); there is no
+bridged networking, host file sharing, or QEMU monitor. Only one managed VM
+per BloodBox process is supported. This is not a security sandbox for untrusted
+disk images or executables: use official RouterOS images and a trusted QEMU install.
+QEMU and the genuine CHR boot/login flow have not yet been exercised in this preview's
+test environment. The browser-assisted download requires manual extraction and
+path entry; integrated download/extraction, persistent VMs, and multi-VM topology
+management are not included yet.
 
 ## Keys
 
@@ -91,7 +131,7 @@ Double-click an entry to edit it.
 
 ## Make a release
 
-Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.4.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
+Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.5.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
 
 ## Build
 

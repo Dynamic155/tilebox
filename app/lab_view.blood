@@ -1,0 +1,75 @@
+/// Lab is available from a signed-out session, without closing other tabs.
+namespace tilebox.app
+
+priv fn lab_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let w = std.num.min(vp.w - 48.0, 1120.0)
+    let x = (vp.w - w) / 2.0
+    let y = a.session_height() + 12.0
+    let h = vp.h - y - 16.0
+    let col_w = (w - 16.0) / 2.0
+    v.col("lab", placed(x, y, w, h)) { mut v =>
+        v.row("heading", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 12.0, h: .Fixed { pt: 48.0 } }) { mut v =>
+            button(mut v, c, "back", "Back to login", .Normal, .Fixed { pt: 128.0 }, .OpenLab)
+            let title = ink(mut v, c.text, 23.0, ui.FACE_SEMIBOLD)
+            v.text("title", "Router lab", title)
+            v.space()
+            let quiet = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
+            v.text("local", "Local · isolated from real routers", quiet)
+        }
+        v.scroll("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h - 48.0 }, gap: 12.0, pad: ui.Insets { top: 8.0, bottom: 12.0, left: 0.0, right: 0.0 } }) { mut v =>
+            v.row("columns", ui.Box { gap: 16.0, w: .Fixed { pt: w } }) { mut v =>
+                let pane = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 8.0, pad: ui.Insets.all(16.0) })
+                v.col("presets", ui.Box { w: .Fixed { pt: col_w }, style: pane, gap: 12.0 }) { mut v =>
+                    let title = ink(mut v, c.text, 17.0, ui.FACE_SEMIBOLD)
+                    v.text("title", "Simulated routers", title)
+                    lab_note(mut v, c, "intro", "Instant in-memory fixtures. Edits affect this session only.", col_w - 32.0)
+                    for p in lab_presets() {
+                        let st = v.style(ui.Style { bg: .Some(c.raised), border_w: 1.0, border: .Some(c.line), radius: 6.0, pad: ui.Insets.all(12.0) })
+                        v.col(p.id, ui.Box { style: st, gap: 6.0 }) { mut v =>
+                            v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                let name = ink(mut v, c.text, 15.0, ui.FACE_SEMIBOLD)
+                                v.text("name", p.title, name)
+                                v.space()
+                                button(mut v, c, "launch", "Launch", .Primary, .Fixed { pt: 82.0 }, .LabPreset(p.id.clone()))
+                            }
+                            let detail = ink(mut v, c.accent, 12.0, ui.FACE_MEDIUM)
+                            v.text("details", p.detail, detail)
+                            lab_note(mut v, c, "description", p.description, col_w - 56.0)
+                        }
+                    }
+                }
+                v.col("chr", ui.Box { w: .Fixed { pt: col_w }, style: pane, gap: 12.0 }) { mut v =>
+                    let title = ink(mut v, c.text, 17.0, ui.FACE_SEMIBOLD)
+                    v.text("title", "RouterOS CHR", title)
+                    lab_note(mut v, c, "intro", "Boot a genuine MikroTik image in a locally installed QEMU VM. One disposable VM; no bridged networking. Changes disappear when it stops.", col_w - 32.0)
+                    button(mut v, c, "download", "Open MikroTik CHR downloads", .Normal, .Fill, .LabDownload)
+                    lab_note(mut v, c, "download-note", "Download the x86-64 RAW disk from MikroTik, extract the ZIP, then enter its .img path. Install QEMU separately.", col_w - 32.0)
+                    if !a.lab_running {
+                        let label = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
+                        v.text("qemu-label", "QEMU executable (absolute path)", label)
+                        let q = field_style(mut v, c, a.lab_qemu.is_empty())
+                        v.field("qemu", "Path to qemu-system-x86_64", a.lab_qemu, ui.FieldSpec { style: q }) { move t => Msg.LabQemu(t) }
+                        v.text("img-label", "Extracted CHR raw image (absolute path)", label)
+                        let im = field_style(mut v, c, a.lab_image.is_empty())
+                        v.field("image", "Path to chr.img", a.lab_image, ui.FieldSpec { style: im }) { move t => Msg.LabImage(t) }
+                        button(mut v, c, "start", "Start disposable CHR", .Primary, .Fill, .LabStart)
+                    } else {
+                        let status = ink(mut v, c.good, 13.0, ui.FACE_MEDIUM)
+                        v.text("running", "QEMU process running", status)
+                        lab_note(mut v, c, "boot", "Configure the router in QEMU (use its serial console if needed). Set a password, enable API-SSL and install a certificate with a 127.0.0.1 SAN.", col_w - 32.0)
+                        button(mut v, c, "connect", "Open local CHR login", .Primary, .Fill, .LabConnect)
+                        button(mut v, c, "stop", "Stop VM · discard changes", .Danger, .Fill, .LabStop)
+                    }
+                    if !a.lab_status.is_empty() { lab_note(mut v, c, "status", a.lab_status, col_w - 32.0) }
+                    rule(mut v, c, "rule")
+                    lab_note(mut v, c, "ports", "Local forwards: 127.0.0.1:18729 (API-SSL), 127.0.0.1:18728 (plain API). No automatic plaintext login.", col_w - 32.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn lab_note(mut v: ui.View<Msg>, c: Colors, key: str, text: str, width: f32) {
+    let st = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
+    v.text_box(key, text, .Fixed { pt: width }, .Hug, st)
+}

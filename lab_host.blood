@@ -1,0 +1,152 @@
+/// Native process ownership is outside the copyable UI model. A single disposable
+/// CHR is allowed per BloodBox process; it is stopped when the app exits.
+namespace tilebox
+
+priv linear enum LabMachine {
+    Off
+    Running(std.sys.IoChild)
+}
+
+/// Paths are explicit local files; never use a shell or accept QEMU option fragments.
+priv fn lab_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || !std.path.is_abs(path) || path.trim() != path { return false }
+    if path.starts_with("//") || path.starts_with("\\\\") { return false }
+    for c in path.chars() { if c < 32 || c == 127 || c == ',' || c == '"' { return false } }
+    true
+}
+
+priv fn qemu_name(path: str) -> bool {
+    if !lab_path(path) { return false }
+    let parts = path.replace("\\", "/").split("/")
+    if parts.is_empty() { return false }
+    let name = std.text.ascii_lower_str(parts[parts.len() - 1])
+    name == "qemu-system-x86_64" || name == "qemu-system-x86_64.exe"
+}
+
+priv fn chr_image(path: str) -> bool { lab_path(path) && std.text.ascii_lower_str(path).ends_with(".img") }
+
+priv fn regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File && st.len > 0
+}
+
+/// QEMU uses a fixed, restricted user-mode NAT and localhost-only API forwards.
+/// The base image is immutable in snapshot mode; no monitor is exposed.
+priv fn chr_command(qemu: str, image: str) -> std.sys.Command {
+    let c = std.sys.command(qemu)
+    c.args = [
+        "-name", "BloodBox CHR Lab"
+        "-machine", "pc,accel=tcg"
+        "-m", "512"
+        "-smp", "2"
+        "-snapshot"
+        "-drive", "file=$image,format=raw,if=ide"
+        "-netdev", "user,id=bbnet,restrict=on,hostfwd=tcp:127.0.0.1:${tilebox.app.LAB_API_PORT}-:8728,hostfwd=tcp:127.0.0.1:${tilebox.app.LAB_TLS_PORT}-:8729"
+        "-device", "e1000,netdev=bbnet"
+        "-monitor", "none"
+        "-serial", "vc"
+        "-parallel", "none"
+        "-no-reboot"
+    ]
+    c
+}
+
+priv fn process_options() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+}
+
+priv fn download_chr(mut a: tilebox.app.App) needs { std.sys.Process } {
+    let c = std.sys.command(match std.os.target() {
+        .Windows => "explorer.exe"
+        .MacOs => "open"
+        _ => "xdg-open"
+    })
+    c.args = [tilebox.app.CHR_DOWNLOAD]
+    let opts = process_options()
+    opts.detached = true
+    let child = std.sys.spawn_io(c, opts) catch {
+        std.sys.IoError { .. } => { a.lab_status = "Could not open the browser. Visit mikrotik.com/download/chr manually."; return }
+    }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok { .. } => { a.lab_status = "Browser requested. Download the x86-64 RAW disk and extract the .img file." }
+        .Err { error } => { let std.sys.IoDetachError { child, error: _ } = move error; std.sys.IoChild.abort(move child); a.lab_status = "Could not open the browser. Visit mikrotik.com/download/chr manually." }
+    }
+}
+
+priv fn close_lab(move vm: LabMachine) needs { std.sys.Process } {
+    match move vm { .Off => {}, .Running(child) => std.sys.IoChild.abort(move child) }
+}
+
+priv fn lab_tick(mut a: tilebox.app.App, move vm: LabMachine) -> LabMachine needs { std.sys.Process, std.sys.Fs } {
+    let request = std.mem.replace(mut a.lab_request, .None)
+    let running = vm is .Running(_)
+    if a.lab_running != running { a.lab_running = running; a.repaint = true }
+    if request is .Some(.Download) {
+        download_chr(mut a)
+        a.repaint = true
+    }
+    match move vm {
+        .Off => {
+            if request is .Some(.Start) {
+                if !(a.phase is .SignedOut) || !a.lab_open { return .Off }
+                if !qemu_name(a.lab_qemu) || !regular_file(a.lab_qemu) {
+                    a.lab_status = "Select an installed qemu-system-x86_64 executable using its absolute path."
+                } else if !chr_image(a.lab_image) || !regular_file(a.lab_image) {
+                    a.lab_status = "Select an existing extracted x86-64 CHR raw .img, not a ZIP, URL or device."
+                } else {
+                    try {
+                        let child = std.sys.spawn_io(chr_command(a.lab_qemu, a.lab_image), process_options())?
+                        a.lab_running = true
+                        a.lab_status = "VM launched. Complete initial setup in the QEMU console before logging in."
+                        a.repaint = true
+                        return .Running(move child)
+                    } catch { std.sys.IoError { .. } => {
+                        a.lab_status = "QEMU could not launch. Check its runtime installation and image permissions."
+                    } }
+                }
+                a.repaint = true
+            }
+            .Off
+        }
+        .Running(child) => {
+            if request is .Some(.Stop) {
+                std.sys.IoChild.abort(move child)
+                a.lab_running = false
+                a.lab_status = "VM stopped. Changes discarded."
+                a.repaint = true
+                return .Off
+            }
+            let done = child.try_wait() catch {
+                std.sys.IoError { .. } => {
+                    std.sys.IoChild.abort(move child)
+                    a.lab_running = false
+                    a.lab_status = "Could not monitor QEMU; VM stopped."
+                    a.repaint = true
+                    return .Off
+                }
+            }
+            if done is .Some(_) {
+                let _ = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } }
+                a.lab_running = false
+                a.lab_status = "QEMU exited. If it failed to boot, check the image, console support and local port availability."
+                a.repaint = true
+                return .Off
+            }
+            .Running(move child)
+        }
+    }
+}
+
+test "CHR launch uses disposable raw disk and loopback restricted networking" {
+    let c = chr_command("/opt/qemu-system-x86_64", "/tmp/router image.img")
+    assert c.program == "/opt/qemu-system-x86_64"
+    assert c.args.contains("-snapshot")
+    assert c.args.contains("file=/tmp/router image.img,format=raw,if=ide")
+    assert c.args.contains("user,id=bbnet,restrict=on,hostfwd=tcp:127.0.0.1:18728-:8728,hostfwd=tcp:127.0.0.1:18729-:8729")
+    assert c.args.contains("-monitor")
+    assert !c.args.contains("-enable-kvm")
+    assert !chr_image("https://example.test/chr.img")
+    assert !chr_image("relative.img")
+    assert !chr_image("/tmp/file,format=qcow2.img")
+    assert !chr_image("/tmp/chr.img.zip")
+}

@@ -1,3 +1,14 @@
+# BloodBox v0.5.0 — Router Lab preview
+
+- Router Lab on the signed-out session screen, with four independent simulated presets: office, branch, clean router and ISP stress fixture.
+- Fixtures use the existing in-process RouterOS API simulator; normal panes, workspaces, monitoring and configuration edits work without physical hardware.
+- Preset-scoped layout and snapshot data; older demo settings still map to the office preset.
+- Experimental genuine CHR launcher: official MikroTik download page, extracted raw image selection by path, locally installed QEMU, temporary snapshot, restricted networking, loopback forwards and managed process cleanup.
+- Explicit local login defaults to verified TLS; plaintext is opt-in on the separate API port. Physical router connections are not automatically changed.
+- The genuine VM execution path still needs QEMU and RouterOS integration testing; no automatic image install, VM persistence or multi-VM network orchestration yet.
+
+---
+
 # BloodBox v0.4.0 — Interface preview
 
 - Redesigned Operations interface by default: dedicated session strip, connected-router card, focused/open navigation states, dedicated workspace toolbar, and stronger pane hierarchy.

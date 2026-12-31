@@ -1,0 +1,80 @@
+namespace tilebox.app
+
+test "every lab fixture signs in over the real protocol with an independent identity" {
+    let ids = ["office-gw", "branch-gw", "clean-router", "isp-edge"]
+    let presets = lab_presets()
+    for i in 0..presets.len() {
+        let a = App.start()
+        a.update(.OpenLab)
+        assert a.lab_open
+        a.update(.LabPreset(presets[i].id.clone()))
+        a.pump_demo()
+        a.pump_demo()
+        assert a.phase is .Online
+        assert a.router_name() == ids[i]
+        assert a.demo_preset == presets[i].id
+        assert a.demo is .Some(_)
+        assert !a.dial && !a.lab_open
+        a.update(.Do(.Disconnect))
+        assert a.phase is .SignedOut
+        assert a.demo is .None
+    }
+}
+
+test "lab presets are independent and scoped away from other fixture layouts" {
+    let a = App.start()
+    a.update(.LabPreset("branch"))
+    a.pump_demo()
+    a.pump_demo()
+    a.update(.SpaceName("Branch only"))
+    a.update(.SpaceAdd)
+    a.keep_layout()
+    let b = App.start()
+    b.layouts = a.layouts.clone()
+    b.update(.LabPreset("clean"))
+    b.pump_demo()
+    b.pump_demo()
+    assert b.spaces.len() == 4
+    assert b.demo is .Some(_)
+    assert a.demo is .Some(_)
+    for l in a.layouts { if l.demo { assert l.preset == "branch" } }
+    assert !b.snapshot_matches(ConfigSnapshot { demo: true, preset: "branch", name: "Other lab" })
+    assert b.snapshot_matches(ConfigSnapshot { demo: true, preset: "clean", name: "This lab" })
+}
+
+test "CHR lab login requires explicit connect and verified TLS is the default" {
+    let a = App.start()
+    a.update(.OpenLab)
+    a.update(.LabConnect)
+    assert a.host.is_empty()
+    a.lab_running = true
+    a.update(.LabConnect)
+    assert a.host == "127.0.0.1"
+    assert a.port == LAB_TLS_PORT
+    assert a.secure
+    assert !a.dial && !a.lab_open
+    a.update(.TlsMode(false))
+    assert a.port == LAB_API_PORT
+    a.update(.TlsMode(true))
+    assert a.port == LAB_TLS_PORT
+    a.update(.Connect)
+    assert !a.dial
+    assert a.phase is .SignedOut
+}
+
+test "lab page draws and preset button opens router at both window sizes" {
+    let sizes: [(f32, f32); 2] = [(1360.0, 860.0), (900.0, 600.0)]
+    for size in sizes {
+        let a = App.start()
+        a.update(.PickTheme(theme_index("bloodbox")))
+        a.update(.Resized(size.0, size.1))
+        a.update(.OpenLab)
+        let w = ui.Scene.open<Msg>(4096, size.0, size.1)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+        let launch = ui.key("root").child("lab").child("body").child("columns").child("presets").child("office").child("head").child("launch")
+        w.input_with(mut a, .Activate { id: launch }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
+        assert a.demo is .Some(_)
+        assert !a.lab_open
+    }
+}

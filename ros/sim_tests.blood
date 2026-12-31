@@ -135,3 +135,18 @@ test "menu names read naturally" {
     assert pretty("rx-byte") == "RX byte"
     assert menus().len() > 150
 }
+
+test "lab simulation fixtures have different datasets and independent tables" {
+    let clean = Sim.preset("clean")
+    let branch = Sim.preset("branch")
+    let edge = Sim.preset("isp")
+    let .Some(ce) = clean.table("/ip/route") else { assert false; return }
+    let .Some(be) = branch.table("/ip/route") else { assert false; return }
+    let .Some(ee) = edge.table("/ip/route") else { assert false; return }
+    assert clean.tables[ce].rows.is_empty()
+    assert branch.tables[be].rows.len() == 2
+    assert edge.tables[ee].rows.len() == 519
+    clean.tables[ce].rows.push(rec("dst-address=10.0.0.0/24"))
+    let other = Sim.preset("clean")
+    assert other.tables[ce].rows.is_empty()
+}

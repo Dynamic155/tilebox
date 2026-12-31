@@ -1,0 +1,30 @@
+/// A local Lab is independent of normal router sessions. Presets use the same API
+/// codec and app state as real routers, but never open a router socket.
+namespace tilebox.app
+
+pub const LAB_TLS_PORT: str = "18729"
+pub const LAB_API_PORT: str = "18728"
+pub const CHR_DOWNLOAD: str = "https://mikrotik.com/download/chr"
+
+pub enum LabRequest { Download, Start, Stop }
+
+pub struct LabPreset {
+    pub id: str
+    pub title: str
+    pub detail: str
+    pub description: str
+}
+
+pub fn lab_presets() -> Vec<LabPreset> {
+    [
+        LabPreset { id: "office", title: "Office gateway", detail: "12 interfaces · VLANs · WireGuard", description: "A populated office with two uplinks, DHCP, firewall and logs." }
+        LabPreset { id: "branch", title: "Branch office", detail: "2 interfaces · DHCP · NAT", description: "A small routed branch LAN with basic firewall and DHCP." }
+        LabPreset { id: "clean", title: "Clean router", detail: "2 interfaces · Empty configuration", description: "Start with a minimal router and build configuration yourself." }
+        LabPreset { id: "isp", title: "ISP edge", detail: "519 routes · 259 address-list entries", description: "A larger synthetic fixture for filtering, routing and rule editing." }
+    ]
+}
+
+pub fn valid_lab_preset(id: str) -> bool {
+    for p in lab_presets() { if p.id == id { return true } }
+    false
+}

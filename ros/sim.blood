@@ -187,6 +187,76 @@ pub fn Sim.office() -> Sim {
     s
 }
 
+/// Independent, deterministic lab fixtures. These are protocol simulations, not RouterOS images.
+pub fn Sim.preset(id: str) -> Sim {
+    let s = Sim.office()
+    if id == "office" { return s }
+    if id == "isp" {
+        if s.table("/system/identity") is .Some(t) { s.tables[t].rows[0].put("name", "isp-edge") }
+        if s.table("/system/resource") is .Some(t) {
+            s.tables[t].rows[0].put("board-name", "CHR (simulated)")
+            s.tables[t].rows[0].put("architecture-name", "x86_64")
+        }
+        if s.table("/ip/route") is .Some(t) {
+            for i in 0..512u64 {
+                let r = rec("dst-address=172.${16 + i / 256}.${i % 256}.0/24|gateway=10.99.0.2|distance=1|active=true|static=true|disabled=false|comment=Lab customer route $i")
+                r.put(".id", s.fresh_id())
+                s.tables[t].rows.push(r)
+            }
+        }
+        if s.table("/ip/firewall/address-list") is .Some(t) {
+            for i in 0..256u64 {
+                let r = rec("list=lab-customers|address=172.16.$i.0/24|disabled=false|dynamic=false|comment=Customer $i")
+                r.put(".id", s.fresh_id())
+                s.tables[t].rows.push(r)
+            }
+        }
+        return s
+    }
+    if id != "clean" && id != "branch" { return s }
+    // Keep the menu catalog, but replace populated configuration with a fresh two-port lab.
+    for i in 0..s.tables.len() {
+        if !s.tables[i].single { s.tables[i].rows.clear() }
+    }
+    if s.table("/system/identity") is .Some(t) { s.tables[t].rows[0].put("name", if id == "clean" { "clean-router" } else { "branch-gw" }) }
+    if s.table("/system/resource") is .Some(t) {
+        s.tables[t].rows[0].put("board-name", "CHR (simulated)")
+        s.tables[t].rows[0].put("architecture-name", "x86_64")
+        s.tables[t].rows[0].put("uptime", "00:01:00")
+    }
+    for spec in ["name=ether1|type=ether|mtu=1500|running=true|disabled=false|rx-byte=0|tx-byte=0|comment=WAN", "name=ether2|type=ether|mtu=1500|running=true|disabled=false|rx-byte=0|tx-byte=0|comment=LAN"] {
+        s.lab_row("/interface", spec)
+    }
+    s.lab_row("/ip/service", "name=api|port=8728|disabled=false")
+    s.lab_row("/user", "name=admin|group=full|disabled=false")
+    s.lab_row("/log", "time=08:00:00|topics=system,info|message=Lab router started")
+    if s.table("/ip/dns") is .Some(t) {
+        s.tables[t].rows = [rec("servers=|dynamic-servers=|allow-remote-requests=false|cache-size=2048|cache-used=0")]
+    }
+    if id == "branch" {
+        s.lab_row("/ip/address", "address=192.0.2.2/30|network=192.0.2.0|interface=ether1|disabled=false|dynamic=false")
+        s.lab_row("/ip/address", "address=10.50.0.1/24|network=10.50.0.0|interface=ether2|disabled=false|dynamic=false")
+        s.lab_row("/ip/route", "dst-address=0.0.0.0/0|gateway=192.0.2.1|distance=1|active=true|static=true|disabled=false")
+        s.lab_row("/ip/route", "dst-address=10.50.0.0/24|gateway=ether2|distance=0|active=true|connect=true|dynamic=true|disabled=false")
+        s.lab_row("/ip/pool", "name=branch-pool|ranges=10.50.0.10-10.50.0.200")
+        s.lab_row("/ip/dhcp-server", "name=branch-dhcp|interface=ether2|address-pool=branch-pool|lease-time=8h|disabled=false")
+        s.lab_row("/ip/dhcp-server/lease", "address=10.50.0.10|mac-address=02:00:00:00:00:10|host-name=branch-laptop|server=branch-dhcp|status=bound|dynamic=true|disabled=false")
+        s.lab_row("/ip/firewall/filter", "chain=input|action=accept|connection-state=established,related|disabled=false|comment=Replies")
+        s.lab_row("/ip/firewall/filter", "chain=input|action=accept|in-interface=ether2|disabled=false|comment=LAN management")
+        s.lab_row("/ip/firewall/filter", "chain=input|action=drop|in-interface=ether1|disabled=false|comment=Drop WAN input")
+        s.lab_row("/ip/firewall/nat", "chain=srcnat|action=masquerade|out-interface=ether1|disabled=false")
+    }
+    s
+}
+
+priv fn Sim.lab_row(mut s: Sim, path: str, spec: str) {
+    if s.table(path) is .Some(t) {
+        let r = rec(spec)
+        r.put(".id", s.fresh_id())
+        s.tables[t].rows.push(r)
+    }
+}
+
 /// Moves simulated time forward: traffic counters grow and the CPU load wanders.
 pub fn Sim.advance(mut s: Sim, ms: u64) {
     s.ms += ms

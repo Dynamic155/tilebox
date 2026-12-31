@@ -10,6 +10,7 @@ pub struct ConfigSnapshot {
     pub port: str = ""
     pub user: str = ""
     pub demo: bool = false
+    pub preset: str = "office"
     pub secure: bool = false
     pub name: str
     pub values: Vec<ConfigValue> = []
@@ -52,7 +53,7 @@ pub fn valid_snapshots(snapshots: Vec<ConfigSnapshot>) -> Vec<ConfigSnapshot> {
 }
 
 pub fn App.snapshot_matches(a: App, s: ConfigSnapshot) -> bool {
-    if a.demo is .Some(_) { return s.demo }
+    if a.demo is .Some(_) { return s.demo && s.preset == a.demo_preset }
     !s.demo && s.host == a.host && s.port == a.port && s.user == a.user && s.secure == a.secure
 }
 
@@ -123,7 +124,7 @@ pub fn App.finish_capture(mut a: App) {
         host: if demo { "" } else { a.host.clone() }
         port: if demo { "" } else { a.port.clone() }
         user: if demo { "" } else { a.user.clone() }
-        demo, secure: !demo && a.secure, name: label
+        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, secure: !demo && a.secure, name: label
     }
     for feed in config_feeds() {
         let path = a.screens[feed].path

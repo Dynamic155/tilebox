@@ -113,7 +113,7 @@ priv fn modern_sidebar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                         dot(mut v, "online", c.good)
                         line(mut v, "router", a.router_name(), 150.0, c.text, 14.0, ui.FACE_SEMIBOLD)
                     }
-                    line(mut v, "address", if a.demo is .Some(_) { "Demo router" } else { a.host }, w - 42.0, c.muted, 11.5, ui.FACE_MONO)
+                    line(mut v, "address", if a.demo is .Some(_) { "Local lab fixture" } else { a.host }, w - 42.0, c.muted, 11.5, ui.FACE_MONO)
                     line(mut v, "connection", if a.demo is .Some(_) { "Simulated connection" } else if a.tls_verified { "Verified API-SSL" } else { "Unencrypted API" }, w - 42.0, if a.demo is .Some(_) { c.muted } else if a.tls_verified { c.good } else { c.warn }, 11.5, ui.FACE_MEDIUM)
                 }
             }

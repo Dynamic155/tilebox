@@ -2,7 +2,7 @@ name: Build and release
 
 on:
   push:
-    branches: [main, bloodbox-v0.4.0-ui-preview]
+    branches: [main, bloodbox-v0.4.0-ui-preview, bloodbox-v0.5.0-lab-preview]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -56,7 +56,7 @@ jobs:
       - name: Render the demo
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          foreach ($scene in 'home', 'home-bloodbox', 'home-classic', 'firewall-bloodbox', 'settings-bloodbox', 'firewall', 'signin', 'settings') {
+          foreach ($scene in 'lab-bloodbox', 'home', 'home-bloodbox', 'home-classic', 'firewall-bloodbox', 'settings-bloodbox', 'firewall', 'signin', 'settings') {
             .\shots.exe $scene --headless-render "out\$scene.png" --frames 20
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (!(Test-Path "out\$scene.png") -or (Get-Item "out\$scene.png").Length -eq 0) { throw "Missing render: $scene" }
@@ -108,7 +108,7 @@ jobs:
         run: |
           blood build tilebox.shots.main -o out/shots
           mkdir -p shots
-          for scene in home home-bloodbox home-classic firewall-bloodbox settings-bloodbox firewall signin settings; do
+          for scene in lab-bloodbox home home-bloodbox home-classic firewall-bloodbox settings-bloodbox firewall signin settings; do
             out/shots "$scene" --headless-render "shots/$scene.png" --frames 20
             test -s "shots/$scene.png"
           done
@@ -202,7 +202,7 @@ jobs:
       - name: Render the demo
         run: |
           mkdir -p shots
-          for scene in home home-bloodbox home-classic firewall-bloodbox settings-bloodbox firewall signin settings; do
+          for scene in lab-bloodbox home home-bloodbox home-classic firewall-bloodbox settings-bloodbox firewall signin settings; do
             out/shots "$scene" --headless-render "shots/$scene.png" --frames 20
             test -s "shots/$scene.png"
           done

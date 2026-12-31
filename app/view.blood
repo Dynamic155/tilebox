@@ -22,7 +22,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
             if a.confirm is .Some(q) { confirm(q, c, mut v, vp) }
             if a.palette is .Some(t) { palette(a, t, c, mut v, vp) }
         } else {
-            sign_in(a, c, mut v, vp)
+            if a.lab_open { lab_page(a, c, mut v, vp) } else { sign_in(a, c, mut v, vp) }
         }
         if a.classic_ui { sessionbar(a, c, mut v, vp) } else { modern_sessionbar(a, c, mut v, vp) }
         if a.workspace_open && a.phase is .Online { workspace_panel(a, c, mut v, vp) }
@@ -150,7 +150,7 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                 } else {
                     v.row("go", ui.Box { gap: 10.0 }) { mut v =>
                         button(mut v, c, "connect", "Connect", .Primary, .Fixed { pt: 192.0 }, .Connect)
-                        button(mut v, c, "demo", "Try the demo", .Normal, .Fixed { pt: 122.0 }, .Demo)
+                        button(mut v, c, "demo", "Router lab", .Normal, .Fixed { pt: 122.0 }, .OpenLab)
                     }
                 }
                 if a.problem.is_empty() {
@@ -267,7 +267,7 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
         }
         button(mut v, c, "spaces", "Workspaces", if a.space >= 4 || vp.w < 1200.0 { .Primary } else { .Normal }, .Fixed { pt: 106.0 }, .Workspaces)
         v.space()
-        if a.demo is .Some(_) && vp.w >= 1200.0 { chip(mut v, c, "demo", "Demo router", c.warn) }
+        if a.demo is .Some(_) && vp.w >= 1200.0 { chip(mut v, c, "demo", "Lab simulation", c.warn) }
         icon_button(mut v, c, "undo", "undo", "Undo router history (not limited to BloodBox)", false, .Do(.Undo))
         icon_button(mut v, c, "redo", "redo", "Redo router history (not limited to BloodBox)", false, .Do(.Redo))
         let find = v.style(ui.Style {
@@ -302,7 +302,7 @@ priv fn statusbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
         v.row("info", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: h - 1.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: bg }) { mut v =>
             dot(mut v, "state", if stale { c.warn } else { c.good })
             let active = ink(mut v, if stale { c.warn } else { c.text }, 11.5, ui.FACE_MEDIUM)
-            v.text("live", if stale { "Data delayed" } else if a.demo is .Some(_) { "Demo session" } else { "Connected" }, active)
+            v.text("live", if stale { "Data delayed" } else if a.demo is .Some(_) { "Lab simulation" } else { "Connected" }, active)
             let quiet = ink(mut v, c.muted, 11.5, ui.FACE_REGULAR)
             if a.demo is .Some(_) {
                 v.text("host", "Simulated router", quiet)

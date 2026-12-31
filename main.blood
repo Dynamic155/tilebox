@@ -356,7 +356,7 @@ priv fn ask_around(fd: std.os.Fd) needs { std.sys.Net } {
 
 /// Listens for nearby routers while signed out.
 priv fn scan(mut a: tilebox.app.App, move r: Radar) -> Radar needs { std.sys.Net } {
-    if !(a.phase is .SignedOut) {
+    if !(a.phase is .SignedOut) || a.lab_open {
         close_radar(move r)
         return .Off
     }
@@ -518,11 +518,13 @@ pub fn main() -> u8 {
         let serial: u64 = a.session_id
         update_tabs(mut a, parked)
         let radar: Radar = .Off
+        let lab_vm: LabMachine = .Off
         a.now = std.sys.Clock.now() / 1_000_000
         let last_store: u64 = 0
         while r.next(mut a, shell, tilebox.app.draw, on) {
             a.now = std.sys.Clock.now() / 1_000_000
             tab_action(mut a, mut parked, mut links, mut serial)
+            lab_vm = lab_tick(mut a, move lab_vm)
             links = run_links(mut a, mut parked, move links)
             update_tabs(mut a, parked)
             radar = scan(mut a, move radar)
@@ -542,6 +544,7 @@ pub fn main() -> u8 {
             }
         }
         if a.settings_due { store_settings(a.settings()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save BloodBox settings.") } }
+        close_lab(move lab_vm)
         close_radar(move radar)
         for slot in move links {
             let SessionLink { id: _, link } = move slot

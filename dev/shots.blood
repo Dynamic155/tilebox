@@ -23,6 +23,7 @@ pub fn scene(name: str) -> tilebox.app.App {
     let a = tilebox.app.App.start()
     if name.ends_with("-classic") { a.classic_ui = true }
     for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
+    if name.starts_with("lab") { a.update(.OpenLab); return a }
     if name == "settings-start" { a.update(.OpenSettings); return a }
     if name == "signin" || name == "signin-new" {
         a.host = "192.168.88.1"
