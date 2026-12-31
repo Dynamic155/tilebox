@@ -32,7 +32,7 @@ jobs:
           blood build tilebox.main -o out/bloodbox-arm64
           blood build tilebox.main --target macos-x64 -o out/bloodbox-x64
           lipo -create out/bloodbox-arm64 out/bloodbox-x64 -output out/bloodbox
-          lipo -verify_arch arm64 x86_64 out/bloodbox
+          lipo out/bloodbox -verify_arch arm64 x86_64
           lipo -info out/bloodbox
       - name: Package and verify
         run: |
