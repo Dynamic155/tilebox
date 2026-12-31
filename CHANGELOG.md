@@ -5,6 +5,7 @@
 - Node-specific workspace and audit snapshot scopes; open independent simulated nodes in normal session tabs.
 - CHR version downloads from the official MikroTik HTTPS endpoint through curl, bounded CRC-checked ZIP extraction and installed QEMU detection.
 - Optional separate persistent CHR raw disk and one offline disk checkpoint/restore. Disposable launch remains available.
+- macOS startup explicitly reveals the native window and reports window-creation failure; CI checks visible windows on Intel, Apple Silicon and LaunchServices launches.
 - Genuine CHR is still a single isolated VM, not attached to the simulated topology; QEMU and RouterOS integration remains experimental.
 
 ---

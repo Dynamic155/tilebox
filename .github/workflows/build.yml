@@ -114,18 +114,33 @@ jobs:
           done
       - name: Package
         run: sh packaging/macos/package.sh out/bloodbox dist
-      - name: Start the app, on both processors
+      - name: Verify actual macOS windows
         run: |
+          swiftc packaging/macos/visible-window.swift -o out/visible-window
+          trap 'if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
           for arch in arm64 x86_64; do
-            arch "-$arch" dist/BloodBox.app/Contents/MacOS/BloodBox --demo > "$arch.log" 2>&1 &
+            arch "-$arch" dist/BloodBox.app/Contents/MacOS/BloodBox --demo --no-discovery > "$arch.log" 2>&1 &
             pid=$!
-            sleep 12
-            if ! kill -0 "$pid"; then echo "BloodBox stopped on $arch"; cat "$arch.log"; exit 1; fi
-            echo "BloodBox runs on $arch"
+            if ! out/visible-window "$pid"; then cat "$arch.log"; exit 1; fi
             cat "$arch.log"
-            screencapture -x "shots/window-$arch.png" || true
+            screencapture -x "shots/window-$arch.png"
             kill "$pid"
+            wait "$pid" || true
+            pid=""
           done
+          # LaunchServices, the path Finder and the Dock actually use. Test login,
+          # not just the demo mode, and wait for a real window.
+          open -n "$PWD/dist/BloodBox.app"
+          for i in {1..30}; do
+            pid=$(pgrep -f "^$PWD/dist/BloodBox.app/Contents/MacOS/BloodBox" | head -n 1 || true)
+            if [[ -n "$pid" ]]; then break; fi
+            sleep 1
+          done
+          if [[ -z "$pid" ]]; then echo "LaunchServices did not start BloodBox"; exit 1; fi
+          out/visible-window "$pid"
+          screencapture -x shots/window-finder.png
+          kill "$pid"
+          pid=""
       - uses: actions/upload-artifact@v4
         with:
           name: bloodbox-macos

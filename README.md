@@ -6,6 +6,8 @@ A desktop manager for MikroTik RouterOS devices with tiling panes, written in [B
 
 ![Operations interface in the BloodBox theme](docs/home.png)
 
+The screenshots below are native application renders using simulated routers, not concept mockups.
+
 BloodBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with either the `api-ssl` service configured with a certificate or the explicitly selected legacy `api` service.
 
 > **Early version.** It has only been tested against the simulated router in this repository, not against real hardware. Try it on a spare device or a CHR before using it on a network that matters.
@@ -71,11 +73,18 @@ Download the latest experimental build from [GitHub Releases](../../releases). U
 
 Each release also includes `SHA256SUMS.txt` to verify the three downloads.
 
+### macOS opens in the Dock but no window appears
+
+Quit BloodBox completely, then run `/Applications/BloodBox.app/Contents/MacOS/BloodBox --demo --no-discovery` in Terminal. This opens a simulated router without discovering devices. If the window still does not appear, copy the Terminal diagnostics and include your macOS version and processor (Intel or Apple Silicon) in a GitHub issue. No router credentials or configuration exports are needed. The macOS build uses Metal and requires macOS 15 or later.
+
+
 ## Router Lab — local testing
 
 From a signed-out session, click **Router lab**. There are two modes:
 
 ### Topology editor
+
+![Saved simulated lab with five nodes, a disabled link and a checkpoint inspector](docs/lab-topology.png)
 
 - Create up to 12 saved nodes (Office gateway, Branch office, Clean router, ISP edge or synthetic switch) and up to 24 links. Rename and drag nodes to arrange the graph.
 - Select a router and open its session; use another tab for other nodes. Up to five sessions run simultaneously.
@@ -87,6 +96,8 @@ From a signed-out session, click **Router lab**. There are two modes:
 **Presets & CHR** also offers the original four disposable in-memory presets. Those edits disappear on disconnect. No real router or external VM is needed for simulated labs.
 
 ### Genuine RouterOS CHR (experimental)
+
+![Router lab presets, CHR version download and persistent disk controls](docs/lab-presets.png)
 
 1. Install a trusted QEMU build with graphical console support. BloodBox searches the system PATH and common install locations, or accepts an absolute executable path.
 2. Enter a numeric RouterOS release version (e.g. 7.16.2), then **Download & extract image**. BloodBox uses installed curl with HTTPS certificate validation and a bounded ZIP parser to extract only the expected x86-64 RAW disk. The official download page and manually extracted image path remain available as a fallback. Only explicit user-selected versions are fetched; no image is bundled.

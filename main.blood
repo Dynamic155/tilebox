@@ -543,6 +543,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, TlsNative } {
         let a = tilebox.app.App.start()
         let args = std.os.args()
+        let no_discovery = args.contains("--no-discovery")
         a.saved = load_saved()
         a.apply(load_settings())
         if load_lab() is .Some(project) { a.lab_project = project.clone() } else { a.lab_storage_blocked = true }
@@ -561,13 +562,37 @@ pub fn main() -> u8 {
         let lab_vm: LabMachine = .Off
         a.now = std.sys.Clock.now() / 1_000_000
         let last_store: u64 = 0
+        let startup_revealed = false
+        let startup_failed = false
         while r.next(mut a, shell, tilebox.app.draw, on) {
+            // The macOS UI runner initially hides its window until presentation
+            // completes. On some graphics drivers a hidden CAMetalLayer can defer
+            // drawable availability. Reveal the existing native handle once, before
+            // discovery, so a Dock-only process cannot wait indefinitely on a frame.
+            if !startup_revealed {
+                if r.has_open_error(ui.app.MAIN) && !r.is_open(ui.app.MAIN) {
+                    std.sys.Stdio.eprintln("BloodBox could not create its native desktop window. Check OS and graphics support; launch from Terminal for renderer diagnostics.")
+                    startup_failed = true
+                    break
+                }
+                let handle = r.window_handle(ui.app.MAIN)
+                if handle != 0 {
+                    if std.os.target() is .MacOs {
+                        if ui.WindowHost.set_visible(handle, 1) != 1 {
+                            std.sys.Stdio.eprintln("BloodBox could not reveal its macOS window.")
+                        }
+                        r.invalidate(ui.app.MAIN)
+                        r.wake_now()
+                    }
+                    startup_revealed = true
+                }
+            }
             a.now = std.sys.Clock.now() / 1_000_000
             tab_action(mut a, mut parked, mut links, mut serial)
             lab_vm = lab_tick(mut a, move lab_vm)
             links = run_links(mut a, mut parked, move links)
             update_tabs(mut a, parked)
-            radar = scan(mut a, move radar)
+            if !no_discovery && startup_revealed { radar = scan(mut a, move radar) }
             if a.repaint {
                 a.repaint = false
                 r.invalidate(ui.app.MAIN)
@@ -595,7 +620,7 @@ pub fn main() -> u8 {
             let SessionLink { id: _, link } = move slot
             drop_link(move link)
         }
-        0
+        if startup_failed { 1 } else { 0 }
     }
 }
 
