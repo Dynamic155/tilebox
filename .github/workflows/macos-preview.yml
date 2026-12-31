@@ -1,0 +1,61 @@
+name: BloodBox macOS preview
+on:
+  push:
+    branches: [bloodbox-v0.3.0-macos-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos-preview:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      BLOOD_RELEASE: "0.0.26"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          clang --version
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_RELEASE/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_RELEASE"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check and test
+        run: |
+          blood check
+          blood test
+      - name: Compile universal application
+        run: |
+          mkdir -p out
+          blood build tilebox.main -o out/bloodbox-arm64
+          blood build tilebox.main --target macos-x64 -o out/bloodbox-x64
+          lipo -create out/bloodbox-arm64 out/bloodbox-x64 -output out/bloodbox
+          lipo -verify_arch arm64 x86_64 out/bloodbox
+          lipo -info out/bloodbox
+      - name: Package and verify
+        run: |
+          sh packaging/macos/package.sh out/bloodbox dist
+          codesign --verify --deep --strict dist/BloodBox.app
+          hdiutil verify dist/BloodBox.dmg
+          mv dist/BloodBox.dmg dist/BloodBox-v0.3.0-test-macos-universal.dmg
+          cd dist
+          shasum -a 256 BloodBox-v0.3.0-test-macos-universal.dmg > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodBox-v0.3.0-test-macos-universal
+          path: |
+            dist/BloodBox-v0.3.0-test-macos-universal.dmg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Smoke test both architectures
+        run: |
+          for arch in arm64 x86_64; do
+            arch "-$arch" dist/BloodBox.app/Contents/MacOS/BloodBox --demo > "$arch.log" 2>&1 &
+            pid=$!
+            sleep 8
+            if ! kill -0 "$pid"; then cat "$arch.log"; exit 1; fi
+            kill "$pid"
+            cat "$arch.log"
+          done
