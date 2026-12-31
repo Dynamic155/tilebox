@@ -2,6 +2,7 @@
 /// demo and the tests go through the real protocol code.
 namespace tilebox.ros
 
+@derive(std.Json, Eq)
 pub struct Table { pub path: str, pub rows: Vec<Record>, pub single: bool = false }
 
 /// A command that keeps answering, such as ping.
@@ -12,6 +13,8 @@ pub struct Sim {
     priv past: Vec<Vec<Table>> = []
     priv future: Vec<Vec<Table>> = []
     pub tables: Vec<Table> = []
+    pub revision: u64 = 0
+    pub traffic_factor: u64 = 1
     pub user: str = "admin"
     pub password: str = ""
     priv next_id: u64 = 1
@@ -48,9 +51,13 @@ priv fn hex(n: u64) -> str {
 }
 
 priv fn Sim.fresh_id(mut s: Sim) -> str {
-    let id = "*${hex(s.next_id)}"
-    s.next_id += 1
-    id
+    loop {
+        let id = "*${hex(s.next_id)}"
+        s.next_id += 1
+        let used = false
+        for t in s.tables { for r in t.rows { if r.get(".id") == id { used = true; break } } }
+        if !used { return id }
+    }
 }
 
 priv fn Sim.seed(mut s: Sim, path: str, rows: Vec<str>) {
@@ -270,8 +277,8 @@ pub fn Sim.advance(mut s: Sim, ms: u64) {
             let down = if i < 2 { base * 5 } else { base }
             let up = if i < 2 { base } else { base * 4 }
             let wave = 40 + swing(step + i * 5, 34) * 2 + swing(step * 3 + i, 14) + (step * (i + 3) * 7) % 9
-            bump(mut s.tables[t].rows[i], "rx-byte", down * wave * ms / 6)
-            bump(mut s.tables[t].rows[i], "tx-byte", up * wave * ms / 6)
+            bump(mut s.tables[t].rows[i], "rx-byte", down * wave * ms * s.traffic_factor / 6)
+            bump(mut s.tables[t].rows[i], "tx-byte", up * wave * ms * s.traffic_factor / 6)
         }
     }
     if s.table("/system/resource") is .Some(t) {
@@ -322,6 +329,7 @@ priv fn Sim.special(mut s: Sim, cmd: str, args: Record, tag: str, mut out: std.b
                 .Ok(t) => {
                     if cmd == "/undo" { s.future.push(now) } else { s.past.push(now) }
                     s.tables = t.clone()
+                    s.revision += 1
                     push_sentence(mut out, ["!done", tag.clone()])
                 }
                 .Err(_) => trap(mut out, tag, if cmd == "/undo" { "nothing to undo" } else { "nothing to redo" })
@@ -494,6 +502,7 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
                 if !r.has("disabled") { r.put("disabled", "false") }
                 derive_fields(path, mut r)
                 s.tables[t].rows.push(r)
+                s.revision += 1
                 push_sentence(mut out, ["!done", "=ret=$id", tag])
                 return
             }
@@ -558,6 +567,7 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
         _ => "no such command"
     }
     if problem.is_empty() {
+        s.revision += 1
         push_sentence(mut out, ["!done", tag])
     } else {
         // Nothing changed, so there is nothing to undo.
@@ -634,3 +644,53 @@ pub fn Sim.clone_state(s: Sim) -> Sim { s.clone() }
 
 /// Forgets the current session, as when a client disconnects.
 pub fn Sim.sign_out(mut s: Sim) { s.logged_in = false; s.dec = Decoder {}; s.jobs.clear() }
+
+@derive(std.Json, Eq)
+pub struct SimConfig {
+    pub tables: Vec<Table> = []
+    pub next_id: u64 = 1
+}
+
+/// No runtime/login state or history is persisted. Secret attributes are omitted.
+pub fn Sim.config(s: Sim) -> SimConfig {
+    let config = SimConfig { tables: s.tables.clone(), next_id: s.next_id }
+    for i in 0..config.tables.len() {
+        for j in 0..config.tables[i].rows.len() {
+            config.tables[i].rows[j].pairs.retain { p => !tilebox.app.secret_key(p.key) }
+        }
+    }
+    config
+}
+
+pub fn valid_sim_config(config: SimConfig, preset: str) -> bool {
+    if config.next_id == 0 || config.next_id > 10_000_000 { return false }
+    let expected = Sim.preset(preset)
+    if config.tables.len() != expected.tables.len() { return false }
+    for i in 0..config.tables.len() {
+        let t = config.tables[i]
+        if t.path != expected.tables[i].path || t.single != expected.tables[i].single || t.rows.len() > 2048 { return false }
+        if t.single && t.rows.len() != 1 { return false }
+        let ids: Vec<str> = []
+        for r in t.rows {
+            if r.pairs.len() > 80 { return false }
+            let keys: Vec<str> = []
+            for p in r.pairs {
+                if p.key.is_empty() || p.key.len() > 100 || p.value.len() > 4096 || keys.contains(p.key) || tilebox.app.secret_key(p.key) { return false }
+                keys.push(p.key.clone())
+            }
+            if !t.single {
+                let id = r.get(".id")
+                if id.len() < 2 || !id.starts_with("*") || ids.contains(id) { return false }
+                ids.push(id)
+            }
+        }
+    }
+    true
+}
+
+pub fn Sim.from_config(preset: str, config: SimConfig) -> Sim {
+    let s = Sim.preset(preset)
+    s.tables = config.tables.clone()
+    s.next_id = config.next_id
+    s
+}

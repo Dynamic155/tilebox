@@ -1,3 +1,14 @@
+# BloodBox v0.6.0 — Lab Studio preview
+
+- Persistent simulated topology: named routers, virtual switches, drag placement, synthetic links and link/node outage controls.
+- Per-node fixture configuration, up to three offline checkpoints, JSON import/export with bounds and validation.
+- Node-specific workspace and audit snapshot scopes; open independent simulated nodes in normal session tabs.
+- CHR version downloads from the official MikroTik HTTPS endpoint through curl, bounded CRC-checked ZIP extraction and installed QEMU detection.
+- Optional separate persistent CHR raw disk and one offline disk checkpoint/restore. Disposable launch remains available.
+- Genuine CHR is still a single isolated VM, not attached to the simulated topology; QEMU and RouterOS integration remains experimental.
+
+---
+
 # BloodBox v0.5.0 — Router Lab preview
 
 - Router Lab on the signed-out session screen, with four independent simulated presets: office, branch, clean router and ISP stress fixture.

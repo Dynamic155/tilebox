@@ -12,11 +12,11 @@ pub const MAX_BUFFER: u64 = 16_777_216
 pub struct BadWire { pub reason: str }
 
 /// One `key=value` attribute.
-@derive(Eq)
+@derive(std.Json, Eq)
 pub struct Pair { pub key: str, pub value: str }
 
 /// The attributes of one reply or table row, in the order the router sent them.
-@derive(Eq)
+@derive(std.Json, Eq)
 pub struct Record { pub pairs: Vec<Pair> = [] }
 
 /// The value of `key`, or an empty string when the record does not have it.

@@ -1,0 +1,133 @@
+/// A graphical editor for saved synthetic lab nodes. Drag a node to reposition it,
+/// select two nodes in link mode, and use the inspector to control the fixture.
+namespace tilebox.app
+
+priv fn lab_topology_page(a: App, c: Colors, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let panel_w: f32 = 290.0
+    let graph_w = w - panel_w - 12.0
+    let canvas_h = std.num.max(h - 126.0, 240.0)
+    let nw: f32 = 118.0
+    let nh: f32 = 60.0
+    v.row("studio", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 12.0 }) { mut v =>
+        v.col("left", ui.Box { w: .Fixed { pt: graph_w }, gap: 8.0 }) { mut v =>
+            v.row("add", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                button(mut v, c, "office", "+ Office", .Normal, .Fill, .LabAdd("office"))
+                button(mut v, c, "branch", "+ Branch", .Normal, .Fill, .LabAdd("branch"))
+                button(mut v, c, "clean", "+ Clean", .Normal, .Fill, .LabAdd("clean"))
+                button(mut v, c, "isp", "+ ISP", .Normal, .Fill, .LabAdd("isp"))
+                button(mut v, c, "switch", "+ Switch", .Normal, .Fill, .LabAdd("switch"))
+            }
+            let bg = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 7.0, clip_children: true })
+            v.stack("graph", ui.Box { w: .Fixed { pt: graph_w }, h: .Fixed { pt: canvas_h }, style: bg }) { mut v =>
+                v.canvas("lines", ui.Size { w: graph_w, h: canvas_h }) { mut g, _t =>
+                    let grid = c.line.with_alpha(0.5)
+                    for i in 1..16u64 {
+                        let x = i.to_f32() * graph_w / 16.0
+                        g.line(ui.canvas.Pt { x, y: 0.0 }, ui.canvas.Pt { x, y: canvas_h }, ui.canvas.StrokeStyle { width: 0.5, ink: grid })
+                    }
+                    for i in 1..12u64 {
+                        let y = i.to_f32() * canvas_h / 12.0
+                        g.line(ui.canvas.Pt { x: 0.0, y }, ui.canvas.Pt { x: graph_w, y }, ui.canvas.StrokeStyle { width: 0.5, ink: grid })
+                    }
+                    for e in a.lab_project.links {
+                        let .Some(one) = a.lab_project.index(e.a) else { continue }
+                        let .Some(two) = a.lab_project.index(e.b) else { continue }
+                        let n = a.lab_project.nodes[one]
+                        let m = a.lab_project.nodes[two]
+                        let color = if e.up && n.online && m.online { c.good } else { c.bad }
+                        g.line(ui.canvas.Pt { x: node_x(n, graph_w, nw) + nw * 0.5, y: node_y(n, canvas_h, nh) + nh * 0.5 }, ui.canvas.Pt { x: node_x(m, graph_w, nw) + nw * 0.5, y: node_y(m, canvas_h, nh) + nh * 0.5 }, ui.canvas.StrokeStyle { width: 2.0, ink: color })
+                    }
+                }
+                if a.lab_project.nodes.is_empty() {
+                    v.col("empty", placed(16.0, 16.0, graph_w - 32.0, 80.0)) { mut v =>
+                        let st = ink(mut v, c.text, 16.0, ui.FACE_SEMIBOLD)
+                        v.text("title", "Build your lab", st)
+                        lab_note(mut v, c, "hint", "Add routers or a switch using the toolbar. Select a node to launch it or edit links.", graph_w - 32.0)
+                    }
+                }
+                for n in a.lab_project.nodes {
+                    let x = node_x(n, graph_w, nw)
+                    let y = node_y(n, canvas_h, nh)
+                    let st = v.style(ui.Style { bg: .Some(c.raised), border_w: 1.0, border: .Some(if n.id == a.lab_selected { c.accent } else { c.line }), radius: 7.0, pad: ui.Insets.all(7.0), hover_bg: .Some(c.pane) })
+                    v.col("pos${n.id}", placed(x, y, nw, nh)) { mut v =>
+                        v.col("node", ui.Box { w: .Fixed { pt: nw }, h: .Fixed { pt: nh }, style: st, gap: 4.0 }) { mut v =>
+                            v.on_click(.LabSelect(n.id))
+                            v.describe_click_label("Select ${n.name}")
+                            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                                if !(ev.kind is .End) || (std.f32.abs(ev.dx) + std.f32.abs(ev.dy)) < 2.0 { return .None }
+                                let xx = std.num.clamp((x + ev.dx - 4.0) / std.num.max(graph_w - nw - 8.0, 1.0), 0.0, 1.0)
+                                let yy = std.num.clamp((y + ev.dy - 4.0) / std.num.max(canvas_h - nh - 8.0, 1.0), 0.0, 1.0)
+                                .Some(.LabPosition(n.id, (xx * 1000.0).to_u64(), (yy * 1000.0).to_u64()))
+                            })
+                            v.row("name", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                                dot(mut v, "state", if n.online { c.good } else { c.bad })
+                                line(mut v, "title", n.name, nw - 32.0, c.text, 12.0, ui.FACE_SEMIBOLD)
+                            }
+                            line(mut v, "type", if n.preset == "switch" { "Virtual switch" } else if a.lab_in_use.contains(n.id) { "Session open" } else { n.preset }, nw - 14.0, c.muted, 11.0, ui.FACE_REGULAR)
+                        }
+                    }
+                }
+            }
+            lab_note(mut v, c, "graph-note", if a.lab_link_from != 0 { "Link mode: select another node to connect it." } else { "Drag nodes to arrange. Green links carry synthetic traffic; red links are down." }, graph_w)
+            v.row("file", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let fs = field_style(mut v, c, a.lab_file.is_empty())
+                v.field("path", "Absolute lab .json path", a.lab_file, ui.FieldSpec { style: fs }) { move path => Msg.LabFile(path) }
+                button(mut v, c, "import", "Import", .Normal, .Fixed { pt: 76.0 }, .LabImport)
+                button(mut v, c, "export", "Export", .Normal, .Fixed { pt: 76.0 }, .LabExport)
+            }
+            if !a.lab_status.is_empty() { lab_note(mut v, c, "status", a.lab_status, graph_w) }
+        }
+        let pstyle = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 8.0 })
+        v.scroll("inspector", ui.Box { w: .Fixed { pt: panel_w }, h: .Fixed { pt: h }, gap: 9.0, pad: ui.Insets.all(12.0), style: pstyle }) { mut v =>
+            let title = ink(mut v, c.text, 16.0, ui.FACE_SEMIBOLD)
+            v.text("title", "Node inspector", title)
+            if a.lab_project.index(a.lab_selected) is .Some(i) {
+                let n = a.lab_project.nodes[i]
+                lab_note(mut v, c, "type", if n.preset == "switch" { "Virtual switch" } else { "Simulated router · ${n.preset}" }, panel_w - 24.0)
+                let st = field_style(mut v, c, a.lab_node_name.is_empty())
+                v.field("name", "Node name", a.lab_node_name, ui.FieldSpec { style: st }) { move name => Msg.LabName(name) }
+                button(mut v, c, "rename", "Rename", .Normal, .Fill, .LabRename)
+                if n.preset != "switch" && !a.lab_in_use.contains(n.id) && n.online { button(mut v, c, "open", "Open router session", .Primary, .Fill, .LabLaunch(n.id)) }
+                button(mut v, c, "power", if n.online { "Simulate outage" } else { "Restore availability" }, if n.online { .Danger } else { .Primary }, .Fill, .LabPower(n.id))
+                button(mut v, c, "link", if a.lab_link_from == n.id { "Cancel link" } else { "Link to another node" }, .Normal, .Fill, .LabLink)
+                if n.preset != "switch" {
+                    let load = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
+                    v.text("load", "Synthetic traffic", load)
+                    v.row("rates", ui.Box { gap: 4.0 }) { mut v =>
+                        for factor in [0u64,1,4] {
+                            button(mut v, c, "f$factor", if factor == 0 { "Idle" } else if factor == 1 { "Normal" } else { "High" }, if n.load == factor { .Primary } else { .Normal }, .Fill, .LabLoad(n.id, factor))
+                        }
+                    }
+                    rule(mut v, c, "check-rule")
+                    v.text("snaps", "Saved checkpoints", load)
+                    if !a.lab_in_use.contains(n.id) {
+                        if n.checkpoints.len() < 3 { button(mut v, c, "checkpoint", "Save checkpoint", .Normal, .Fill, .LabCheckpoint(n.id)) }
+                        for j in 0..n.checkpoints.len() {
+                            v.row("snap$j", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                                button(mut v, c, "restore", "Restore ${n.checkpoints[j].name}", .Normal, .Fill, .LabRestore(n.id, j))
+                                icon_button(mut v, c, "del", "xmark", "Delete checkpoint", false, .LabCheckpointDelete(n.id, j))
+                            }
+                        }
+                    } else { lab_note(mut v, c, "disconnect", "Disconnect the router tab to manage checkpoints.", panel_w - 24.0) }
+                }
+                rule(mut v, c, "links-rule")
+                for j in 0..a.lab_project.links.len() {
+                    let e = a.lab_project.links[j]
+                    if e.a != n.id && e.b != n.id { continue }
+                    let other = if e.a == n.id { e.b } else { e.a }
+                    if a.lab_project.index(other) is .Some(k) {
+                        let name = a.lab_project.nodes[k].name
+                        v.row("link$j", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                            button(mut v, c, "toggle", "${if e.up { "Up" } else { "Down" }} · $name", .Normal, .Fill, .LabEdgeToggle(j))
+                            icon_button(mut v, c, "del", "xmark", "Remove link", false, .LabEdgeRemove(j))
+                        }
+                    }
+                }
+                if !a.lab_in_use.contains(n.id) { button(mut v, c, "remove", if a.lab_remove_armed == n.id { "Confirm delete" } else { "Delete node & its links" }, .Danger, .Fill, .LabRemove(n.id)) }
+            } else { lab_note(mut v, c, "empty", "Select a node on the canvas.", panel_w - 24.0) }
+        }
+    }
+}
+
+priv fn node_x(n: LabNode, w: f32, nw: f32) -> f32 { 4.0 + n.x.to_f32() / 1000.0 * std.num.max(w - nw - 8.0, 0.0) }
+priv fn node_y(n: LabNode, h: f32, nh: f32) -> f32 { 4.0 + n.y.to_f32() / 1000.0 * std.num.max(h - nh - 8.0, 0.0) }

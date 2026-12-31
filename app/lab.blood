@@ -6,7 +6,7 @@ pub const LAB_TLS_PORT: str = "18729"
 pub const LAB_API_PORT: str = "18728"
 pub const CHR_DOWNLOAD: str = "https://mikrotik.com/download/chr"
 
-pub enum LabRequest { Download, Start, Stop }
+pub enum LabRequest { Download, Fetch, Detect, Start, StartPersistent, DiskCreate, DiskSnapshot, DiskRestore, Stop, Export, Import }
 
 pub struct LabPreset {
     pub id: str

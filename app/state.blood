@@ -212,9 +212,35 @@ pub enum Msg {
     LabQemu(str)
     LabImage(str)
     LabDownload
+    LabVersion(str)
+    LabFetch
+    LabDetect
+    LabStartPersistent
+    LabDiskCreate
+    LabDiskSnapshot
+    LabDiskRestore
     LabStart
     LabStop
     LabConnect
+    LabPage(bool)
+    LabAdd(str)
+    LabSelect(u64)
+    LabLaunch(u64)
+    LabName(str)
+    LabRename
+    LabLink
+    LabEdgeToggle(u64)
+    LabEdgeRemove(u64)
+    LabPosition(u64, u64, u64)
+    LabPower(u64)
+    LabLoad(u64,u64)
+    LabRemove(u64)
+    LabCheckpoint(u64)
+    LabRestore(u64,u64)
+    LabCheckpointDelete(u64,u64)
+    LabFile(str)
+    LabExport
+    LabImport
     Cancel
     UseSaved(u64)
     UseNear(str)
@@ -323,8 +349,28 @@ pub struct App {
     pub demo: Option<tilebox.ros.Sim> = .None
     pub demo_preset: str = "office"
     pub lab_open: bool = false
+    pub lab_topology: bool = true
+    pub lab_project: LabProject = LabProject {}
+    pub lab_revision: u64 = 0
+    pub lab_storage_blocked: bool = false
+    pub lab_due: bool = false
+    pub lab_node: u64 = 0
+    pub lab_saved_revision: u64 = 0
+    pub lab_in_use: Vec<u64> = []
+    pub lab_selected: u64 = 0
+    pub lab_link_from: u64 = 0
+    pub lab_node_name: str = ""
+    pub lab_file: str = ""
     pub lab_qemu: str = ""
     pub lab_image: str = ""
+    pub lab_detected: bool = false
+    pub lab_version: str = "7.16.2"
+    pub lab_fetching: bool = false
+    pub lab_persistent: bool = false
+    pub lab_restore_armed: bool = false
+    pub lab_disk_ready: bool = false
+    pub lab_disk_snapshot: bool = false
+    pub lab_remove_armed: u64 = 0
     pub lab_running: bool = false
     pub lab_status: str = ""
     pub lab_request: Option<LabRequest> = .None
@@ -514,6 +560,8 @@ pub fn App.link_up(mut a: App) {
 /// The connection failed or ended.
 pub fn App.link_lost(mut a: App, reason: str) {
     a.keep_layout()
+    a.lab_save_sim()
+    a.lab_node = 0
     let uncertain = false
     for p in a.pending { if p.ask is .Write { .. } { uncertain = true } }
     let was = a.phase
@@ -557,11 +605,15 @@ pub fn App.pump_demo(mut a: App) {
     let back = std.bytes.Bytes.new()
     let bad = false
     if a.demo is .Some(sim) {
+        if a.lab_node != 0 {
+            if a.lab_project.index(a.lab_node) is .Some(i) { if !a.lab_project.nodes[i].online { return } }
+        }
         let box = sim.clone_state()
         let sent = a.client.tx.view_of().to_vec()
         // Runs even with nothing to send, because a ping keeps answering.
         box.receive(sent, mut back) catch { tilebox.ros.BadWire { .. } => { bad = true } }
         a.demo = .Some(box)
+        a.lab_save_sim()
     } else {
         return
     }
@@ -811,6 +863,7 @@ priv fn App.finish_read(mut a: App, feed: u64) {
 }
 
 pub fn App.router_name(a: App) -> str {
+    if a.lab_node != 0 { if a.lab_project.index(a.lab_node) is .Some(i) { return a.lab_project.nodes[i].name.clone() } }
     let rows = a.feeds[IDENTITY].rows
     if rows.is_empty() { return a.host.clone() }
     rows[0].get("name")
@@ -1531,6 +1584,7 @@ priv fn App.tick(mut a: App) {
         if !(a.phase is .Online) { return }
         if a.demo is .Some(sim) {
             let next = sim.clone_state()
+            if a.lab_node != 0 { next.traffic_factor = a.lab_project.traffic(a.lab_node) }
             next.advance(std.num.min(a.now - std.num.min(a.ticked, a.now), 1000))
             a.demo = .Some(next)
         }
@@ -1599,14 +1653,67 @@ pub fn App.update(mut a: App, msg: Msg) {
         }
         .Demo => a.start_lab_preset("office")
         .OpenLab => {
-            if a.phase is .SignedOut { a.lab_open = !a.lab_open }
+            if a.phase is .SignedOut { a.lab_open = !a.lab_open; if a.lab_storage_blocked { a.lab_status = "Saved lab could not be loaded. Existing file protected; export changes manually." } }
         }
         .LabPreset(id) => a.start_lab_preset(id)
+        .LabPage(topology) => { if a.lab_open { a.lab_topology = topology; a.lab_link_from = 0 } }
+        .LabAdd(preset) => { a.lab_add(preset); a.lab_select(a.lab_selected) }
+        .LabSelect(id) => { if a.lab_open { a.lab_select(id) } }
+        .LabLaunch(id) => { if a.lab_open { a.lab_open_node(id) } }
+        .LabName(name) => { if a.lab_open { a.lab_node_name = name.clone() } }
+        .LabRename => {
+            if a.lab_project.index(a.lab_selected) is .Some(i) {
+                if valid_lab_name(a.lab_node_name) { a.lab_project.nodes[i].name = a.lab_node_name.clone(); a.lab_changed() }
+            }
+        }
+        .LabLink => { if a.lab_project.index(a.lab_selected) is .Some(_) { a.lab_link_from = if a.lab_link_from == 0 { a.lab_selected } else { 0 } } }
+        .LabEdgeToggle(i) => { if i < a.lab_project.links.len() { a.lab_project.links[i].up = !a.lab_project.links[i].up; a.lab_changed() } }
+        .LabEdgeRemove(i) => { if i < a.lab_project.links.len() { let _ = try a.lab_project.links.remove(i); a.lab_changed() } }
+        .LabPosition(id,x,y) => {
+            if a.lab_project.index(id) is .Some(i) {
+                a.lab_project.nodes[i].x = std.num.min(1000, x)
+                a.lab_project.nodes[i].y = std.num.min(1000, y)
+                a.lab_changed()
+            }
+        }
+        .LabPower(id) => { if a.lab_project.index(id) is .Some(i) { a.lab_project.nodes[i].online = !a.lab_project.nodes[i].online; a.lab_changed() } }
+        .LabLoad(id,load) => { if a.lab_project.index(id) is .Some(i) { if load == 0 || load == 1 || load == 4 { a.lab_project.nodes[i].load = load; a.lab_changed() } } }
+        .LabRemove(id) => {
+            if a.lab_remove_armed != id { a.lab_remove_armed = id; a.lab_status = "Confirm deletion of this node, links and checkpoints."; return }
+            a.lab_remove_armed = 0
+            if !a.lab_in_use.contains(id) {
+                if a.lab_project.index(id) is .Some(i) {
+                    let _ = try a.lab_project.nodes.remove(i)
+                    a.lab_project.links.retain { e => e.a != id && e.b != id }
+                    a.lab_selected = 0
+                    a.lab_link_from = 0
+                    a.lab_changed()
+                }
+            }
+        }
+        .LabCheckpoint(id) => a.lab_checkpoint(id)
+        .LabRestore(id, at) => a.lab_restore(id, at)
+        .LabCheckpointDelete(id, at) => {
+            if a.lab_project.index(id) is .Some(i) {
+                if at < a.lab_project.nodes[i].checkpoints.len() { let _ = try a.lab_project.nodes[i].checkpoints.remove(at); a.lab_changed() }
+            }
+        }
+        .LabFile(path) => { if a.lab_open { a.lab_file = path.clone() } }
+        .LabExport => { if a.lab_open { a.lab_request = .Some(.Export) } }
+        .LabImport => { if a.lab_open { a.lab_request = .Some(.Import) } }
+
         .LabQemu(path) => { if a.lab_open && !a.lab_running { a.lab_qemu = path.clone() } }
         .LabImage(path) => { if a.lab_open && !a.lab_running { a.lab_image = path.clone() } }
+        .LabVersion(version) => { if a.lab_open && !a.lab_fetching { a.lab_version = version.clone() } }
+        .LabFetch => { if a.lab_open && !a.lab_running && !a.lab_fetching { a.lab_request = .Some(.Fetch) } }
+        .LabDetect => { if a.lab_open && !a.lab_running { a.lab_request = .Some(.Detect) } }
+        .LabStartPersistent => { if a.lab_open && !a.lab_running && !a.lab_fetching { a.lab_request = .Some(.StartPersistent) } }
+        .LabDiskCreate => { if a.lab_open && !a.lab_running && !a.lab_fetching { a.lab_request = .Some(.DiskCreate) } }
+        .LabDiskSnapshot => { if a.lab_open && !a.lab_running && !a.lab_fetching { a.lab_request = .Some(.DiskSnapshot) } }
+        .LabDiskRestore => { if a.lab_open && !a.lab_running && !a.lab_fetching { if a.lab_restore_armed { a.lab_request = .Some(.DiskRestore); a.lab_restore_armed = false } else { a.lab_restore_armed = true; a.lab_status = "Restore will replace all changes on the persistent CHR disk." } } }
         .LabDownload => { if a.lab_open { a.lab_request = .Some(.Download) } }
-        .LabStart => { if a.lab_open && !a.lab_running { a.lab_request = .Some(.Start) } }
-        .LabStop => { if a.lab_open && a.lab_running { a.lab_request = .Some(.Stop) } }
+        .LabStart => { if a.lab_open && !a.lab_running && !a.lab_fetching { a.lab_request = .Some(.Start) } }
+        .LabStop => { if a.lab_open && (a.lab_running || a.lab_fetching) { a.lab_request = .Some(.Stop) } }
         .LabConnect => {
             if a.phase is .SignedOut && a.lab_running {
                 a.host = "127.0.0.1"
@@ -1887,7 +1994,7 @@ pub fn counter_rate(bytes: u64, ms: u64) -> u64 {
     bytes * 8000 / ms
 }
 
-priv fn App.start_lab_preset(mut a: App, id: str) {
+pub fn App.start_lab_preset(mut a: App, id: str) {
     if !(a.phase is .SignedOut) || !valid_lab_preset(id) { return }
     a.reset_link()
     a.problem = ""
@@ -1896,6 +2003,7 @@ priv fn App.start_lab_preset(mut a: App, id: str) {
     a.since = a.now
     a.dial = false
     a.hang_up = false
+    a.lab_node = 0
     a.demo_preset = id.clone()
     a.password = ui.TextField {}
     a.demo = .Some(tilebox.ros.Sim.preset(id))

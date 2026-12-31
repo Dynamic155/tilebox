@@ -1,0 +1,179 @@
+/// Persistent, bounded simulated lab project. Switches and links describe a synthetic
+/// topology; they gate generated traffic, not a packet-level forwarding engine.
+namespace tilebox.app
+
+pub const LAB_LIMIT: u64 = 12_582_912
+pub const LAB_NODES: u64 = 12
+pub const LAB_LINKS: u64 = 24
+
+@derive(std.Json, Eq)
+pub struct LabCheckpoint {
+    pub name: str
+    pub config: tilebox.ros.SimConfig
+}
+
+@derive(std.Json, Eq)
+pub struct LabNode {
+    pub id: u64
+    pub name: str
+    pub preset: str
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub online: bool = true
+    pub load: u64 = 1
+    pub config: Option<tilebox.ros.SimConfig> = .None
+    pub checkpoints: Vec<LabCheckpoint> = []
+}
+
+@derive(std.Json, Eq)
+pub struct LabEdge { pub a: u64, pub b: u64, pub up: bool = true }
+
+@derive(std.Json, Eq)
+pub struct LabProject {
+    pub schema: u64 = 1
+    pub next_id: u64 = 1
+    pub nodes: Vec<LabNode> = []
+    pub links: Vec<LabEdge> = []
+}
+
+pub fn LabProject.index(p: LabProject, id: u64) -> Option<u64> {
+    for i in 0..p.nodes.len() { if p.nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn LabProject.edge(p: LabProject, one: u64, two: u64) -> Option<u64> {
+    for i in 0..p.links.len() {
+        let e = p.links[i]
+        if (e.a == one && e.b == two) || (e.a == two && e.b == one) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn valid_lab_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 40 || s.trim() != s { return false }
+    for c in s.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+pub fn valid_lab_project(p: LabProject) -> bool {
+    if p.schema != 1 || p.next_id == 0 || p.next_id > 1_000_000 || p.nodes.len() > LAB_NODES || p.links.len() > LAB_LINKS { return false }
+    let seen: Vec<u64> = []
+    for n in p.nodes {
+        if n.id == 0 || n.id >= p.next_id || seen.contains(n.id) || !valid_lab_name(n.name) || n.x > 1000 || n.y > 1000 || !(n.load == 0 || n.load == 1 || n.load == 4) || n.checkpoints.len() > 3 { return false }
+        seen.push(n.id)
+        if n.preset == "switch" {
+            if n.config is .Some(_) || !n.checkpoints.is_empty() { return false }
+        } else {
+            if !valid_lab_preset(n.preset) { return false }
+            if n.config is .Some(cfg) { if !tilebox.ros.valid_sim_config(cfg, n.preset) { return false } }
+            for snap in n.checkpoints {
+                if !valid_lab_name(snap.name) || !tilebox.ros.valid_sim_config(snap.config, n.preset) { return false }
+            }
+        }
+    }
+    for i in 0..p.links.len() {
+        let e = p.links[i]
+        if e.a == e.b || !seen.contains(e.a) || !seen.contains(e.b) { return false }
+        if p.edge(e.a, e.b) != .Some(i) { return false }
+    }
+    std.json.encode(p).len() <= LAB_LIMIT
+}
+
+pub fn LabProject.traffic(p: LabProject, id: u64) -> u64 {
+    let .Some(i) = p.index(id) else { return 0 }
+    let n = p.nodes[i]
+    if !n.online { return 0 }
+    let connected = false
+    let any = false
+    for e in p.links {
+        if e.a != id && e.b != id { continue }
+        any = true
+        if !e.up { continue }
+        let other = if e.a == id { e.b } else { e.a }
+        if p.index(other) is .Some(j) { if p.nodes[j].online { connected = true } }
+    }
+    if any && !connected { return 0 }
+    n.load
+}
+
+pub fn App.lab_changed(mut a: App) {
+    a.lab_revision += 1
+    a.lab_due = true
+    a.repaint = true
+}
+
+pub fn App.lab_add(mut a: App, preset: str) {
+    if !a.lab_open || a.lab_project.nodes.len() >= LAB_NODES || a.lab_project.next_id >= 1_000_000 { return }
+    if preset != "switch" && !valid_lab_preset(preset) { return }
+    let id = a.lab_project.next_id
+    let n = a.lab_project.nodes.len()
+    let name = if preset == "switch" { "Switch $id" } else { "${preset}-$id" }
+    a.lab_project.nodes.push(LabNode { id, name, preset: preset.clone(), x: 70 + (n % 4) * 285, y: 100 + (n / 4) * 365 })
+    a.lab_project.next_id += 1
+    a.lab_selected = id
+    a.lab_changed()
+}
+
+pub fn App.lab_select(mut a: App, id: u64) {
+    if a.lab_project.index(id) is .None { return }
+    if a.lab_link_from != 0 && a.lab_link_from != id {
+        if a.lab_project.links.len() < LAB_LINKS && a.lab_project.edge(a.lab_link_from, id) is .None && a.lab_project.index(a.lab_link_from) is .Some(_) {
+            a.lab_project.links.push(LabEdge { a: a.lab_link_from, b: id })
+            a.lab_changed()
+        }
+        a.lab_link_from = 0
+    }
+    if a.lab_selected != id { a.lab_remove_armed = 0 }
+    a.lab_selected = id
+    if a.lab_project.index(id) is .Some(i) { a.lab_node_name = a.lab_project.nodes[i].name.clone() }
+}
+
+pub fn App.lab_save_sim(mut a: App) {
+    if a.lab_node == 0 { return }
+    let .Some(sim) = a.demo else { return }
+    if sim.revision == a.lab_saved_revision { return }
+    let .Some(i) = a.lab_project.index(a.lab_node) else { return }
+    let cfg = sim.config()
+    if !tilebox.ros.valid_sim_config(cfg, a.demo_preset) { a.say("Lab configuration exceeds storage limits; change remains in this session only.", .Warn); a.lab_saved_revision = sim.revision; return }
+    let previous = a.lab_project.nodes[i].config.clone()
+    a.lab_project.nodes[i].config = .Some(cfg)
+    a.lab_saved_revision = sim.revision
+    if std.json.encode(a.lab_project).len() > LAB_LIMIT {
+        a.lab_project.nodes[i].config = previous
+        a.say("Lab storage limit reached.", .Warn)
+        return
+    }
+    a.lab_changed()
+}
+
+pub fn App.lab_open_node(mut a: App, id: u64) {
+    if !(a.phase is .SignedOut) || a.lab_in_use.contains(id) { a.lab_status = "This router is already open in another tab."; return }
+    let .Some(i) = a.lab_project.index(id) else { return }
+    let n = a.lab_project.nodes[i].clone()
+    if !valid_lab_preset(n.preset) { return }
+    if !n.online { a.lab_status = "Power on the simulated router first."; return }
+    a.start_lab_preset(n.preset)
+    a.lab_node = id
+    a.lab_saved_revision = 0
+    if n.config is .Some(cfg) { a.demo = .Some(tilebox.ros.Sim.from_config(n.preset, cfg)) }
+}
+
+pub fn App.lab_checkpoint(mut a: App, id: u64) {
+    if a.lab_in_use.contains(id) { a.lab_status = "Disconnect the router before taking a checkpoint."; return }
+    let .Some(i) = a.lab_project.index(id) else { return }
+    let n = a.lab_project.nodes[i]
+    if !valid_lab_preset(n.preset) || n.checkpoints.len() >= 3 { return }
+    let cfg = match n.config { .Some(c) => c.clone(), .None => tilebox.ros.Sim.preset(n.preset).config() }
+    a.lab_project.nodes[i].checkpoints.push(LabCheckpoint { name: "Checkpoint ${n.checkpoints.len() + 1}", config: cfg })
+    if std.json.encode(a.lab_project).len() > LAB_LIMIT { let _ = try a.lab_project.nodes[i].checkpoints.pop(); a.lab_status = "Lab storage limit reached."; return }
+    a.lab_changed()
+}
+
+pub fn App.lab_restore(mut a: App, id: u64, at: u64) {
+    if a.lab_in_use.contains(id) { return }
+    let .Some(i) = a.lab_project.index(id) else { return }
+    if at >= a.lab_project.nodes[i].checkpoints.len() { return }
+    a.lab_project.nodes[i].config = .Some(a.lab_project.nodes[i].checkpoints[at].config.clone())
+    a.lab_changed()
+    a.lab_status = "Checkpoint restored."
+}

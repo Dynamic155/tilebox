@@ -16,7 +16,17 @@ priv fn lab_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
             let quiet = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
             v.text("local", "Local · isolated from real routers", quiet)
         }
-        v.scroll("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h - 48.0 }, gap: 12.0, pad: ui.Insets { top: 8.0, bottom: 12.0, left: 0.0, right: 0.0 } }) { mut v =>
+        v.row("mode", ui.Box { w: .Fixed { pt: w }, gap: 8.0, align: .Center, h: .Fixed { pt: 36.0 } }) { mut v =>
+            button(mut v, c, "topology", "Topology editor", if a.lab_topology { .Primary } else { .Normal }, .Fixed { pt: 152.0 }, .LabPage(true))
+            button(mut v, c, "quick", "Presets & CHR", if !a.lab_topology { .Primary } else { .Normal }, .Fixed { pt: 152.0 }, .LabPage(false))
+            v.space()
+            let quiet = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
+            v.text("count", "${a.lab_project.nodes.len()} nodes · ${a.lab_project.links.len()} links", quiet)
+        }
+        if a.lab_topology {
+            lab_topology_page(a, c, mut v, w, h - 84.0)
+        } else {
+        v.scroll("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h - 84.0 }, gap: 12.0, pad: ui.Insets { top: 8.0, bottom: 12.0, left: 0.0, right: 0.0 } }) { mut v =>
             v.row("columns", ui.Box { gap: 16.0, w: .Fixed { pt: w } }) { mut v =>
                 let pane = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 8.0, pad: ui.Insets.all(16.0) })
                 v.col("presets", ui.Box { w: .Fixed { pt: col_w }, style: pane, gap: 12.0 }) { mut v =>
@@ -41,30 +51,60 @@ priv fn lab_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                 v.col("chr", ui.Box { w: .Fixed { pt: col_w }, style: pane, gap: 12.0 }) { mut v =>
                     let title = ink(mut v, c.text, 17.0, ui.FACE_SEMIBOLD)
                     v.text("title", "RouterOS CHR", title)
-                    lab_note(mut v, c, "intro", "Boot a genuine MikroTik image in a locally installed QEMU VM. One disposable VM; no bridged networking. Changes disappear when it stops.", col_w - 32.0)
-                    button(mut v, c, "download", "Open MikroTik CHR downloads", .Normal, .Fill, .LabDownload)
-                    lab_note(mut v, c, "download-note", "Download the x86-64 RAW disk from MikroTik, extract the ZIP, then enter its .img path. Install QEMU separately.", col_w - 32.0)
-                    if !a.lab_running {
+                    lab_note(mut v, c, "intro", "Boot a genuine MikroTik image in local QEMU. One VM at a time, restricted network, loopback API.", col_w - 32.0)
+                    if !a.lab_running && !a.lab_fetching {
                         let label = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
-                        v.text("qemu-label", "QEMU executable (absolute path)", label)
+                        v.text("release-label", "RouterOS version · official image", label)
+                        let vs = field_style(mut v, c, a.lab_version.is_empty())
+                        v.field("version", "e.g. 7.16.2", a.lab_version, ui.FieldSpec { style: vs }) { move t => Msg.LabVersion(t) }
+                        button(mut v, c, "fetch", "Download & extract image", .Primary, .Fill, .LabFetch)
+                        button(mut v, c, "download", "Open MikroTik CHR downloads", .Normal, .Fill, .LabDownload)
+                    }
+                    if a.lab_fetching {
+                        let status = ink(mut v, c.accent, 13.0, ui.FACE_MEDIUM)
+                        v.text("fetching", "Downloading RouterOS image…", status)
+                        button(mut v, c, "cancel", "Cancel download", .Normal, .Fill, .LabStop)
+                    }
+                    if !a.lab_running && !a.lab_fetching {
+                        let label = ink(mut v, c.muted, 12.0, ui.FACE_MEDIUM)
+                        v.row("qemu-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                            v.text("qemu-label", "QEMU executable", label)
+                            v.space()
+                            button(mut v, c, "detect", "Detect", .Normal, .Fixed { pt: 80.0 }, .LabDetect)
+                        }
                         let q = field_style(mut v, c, a.lab_qemu.is_empty())
                         v.field("qemu", "Path to qemu-system-x86_64", a.lab_qemu, ui.FieldSpec { style: q }) { move t => Msg.LabQemu(t) }
                         v.text("img-label", "Extracted CHR raw image (absolute path)", label)
                         let im = field_style(mut v, c, a.lab_image.is_empty())
                         v.field("image", "Path to chr.img", a.lab_image, ui.FieldSpec { style: im }) { move t => Msg.LabImage(t) }
-                        button(mut v, c, "start", "Start disposable CHR", .Primary, .Fill, .LabStart)
-                    } else {
+                        button(mut v, c, "start", "Start disposable CHR", .Normal, .Fill, .LabStart)
+                        rule(mut v, c, "disk-rule")
+                        let dtitle = ink(mut v, c.text, 15.0, ui.FACE_SEMIBOLD)
+                        v.text("disk", "Persistent virtual disk", dtitle)
+                        if a.lab_disk_ready {
+                            button(mut v, c, "persistent", "Start persistent CHR", .Primary, .Fill, .LabStartPersistent)
+                            button(mut v, c, "snapshot", if a.lab_disk_snapshot { "Replace disk checkpoint" } else { "Save disk checkpoint" }, .Normal, .Fill, .LabDiskSnapshot)
+                            if a.lab_disk_snapshot {
+                                button(mut v, c, "restore", if a.lab_restore_armed { "Confirm disk overwrite" } else { "Restore disk checkpoint" }, .Danger, .Fill, .LabDiskRestore)
+                            }
+                            lab_note(mut v, c, "save-note", "Shut RouterOS down normally before using checkpoints or exiting BloodBox.", col_w - 32.0)
+                        } else {
+                            button(mut v, c, "create", "Create persistent copy", .Normal, .Fill, .LabDiskCreate)
+                            lab_note(mut v, c, "save-note", "Copies the selected image into local storage. The original will not change.", col_w - 32.0)
+                        }
+                    } else if a.lab_running {
                         let status = ink(mut v, c.good, 13.0, ui.FACE_MEDIUM)
                         v.text("running", "QEMU process running", status)
                         lab_note(mut v, c, "boot", "Configure the router in QEMU (use its serial console if needed). Set a password, enable API-SSL and install a certificate with a 127.0.0.1 SAN.", col_w - 32.0)
                         button(mut v, c, "connect", "Open local CHR login", .Primary, .Fill, .LabConnect)
-                        button(mut v, c, "stop", "Stop VM · discard changes", .Danger, .Fill, .LabStop)
+                        button(mut v, c, "stop", if a.lab_persistent { "Force stop · disk retained" } else { "Stop VM · discard changes" }, .Danger, .Fill, .LabStop)
                     }
                     if !a.lab_status.is_empty() { lab_note(mut v, c, "status", a.lab_status, col_w - 32.0) }
                     rule(mut v, c, "rule")
                     lab_note(mut v, c, "ports", "Local forwards: 127.0.0.1:18729 (API-SSL), 127.0.0.1:18728 (plain API). No automatic plaintext login.", col_w - 32.0)
                 }
             }
+        }
         }
     }
 }

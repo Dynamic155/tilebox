@@ -1,10 +1,11 @@
-/// Native process ownership is outside the copyable UI model. A single disposable
-/// CHR is allowed per BloodBox process; it is stopped when the app exits.
+/// Native process ownership is outside the copyable UI model. One CHR or
+/// image download per process. Host changes require an explicit UI request.
 namespace tilebox
 
 priv linear enum LabMachine {
     Off
-    Running(std.sys.IoChild)
+    Running(std.sys.IoChild, bool)
+    Fetching(std.sys.IoChild, str, str, str)
 }
 
 /// Paths are explicit local files; never use a shell or accept QEMU option fragments.
@@ -32,7 +33,9 @@ priv fn regular_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// QEMU uses a fixed, restricted user-mode NAT and localhost-only API forwards.
 /// The base image is immutable in snapshot mode; no monitor is exposed.
-priv fn chr_command(qemu: str, image: str) -> std.sys.Command {
+priv fn chr_command(qemu: str, image: str) -> std.sys.Command { chr_command_mode(qemu, image, false) }
+
+priv fn chr_command_mode(qemu: str, image: str, persistent: bool) -> std.sys.Command {
     let c = std.sys.command(qemu)
     c.args = [
         "-name", "BloodBox CHR Lab"
@@ -48,6 +51,7 @@ priv fn chr_command(qemu: str, image: str) -> std.sys.Command {
         "-parallel", "none"
         "-no-reboot"
     ]
+    if persistent { c.args.retain { part => part != "-snapshot" } }
     c
 }
 
@@ -73,46 +77,172 @@ priv fn download_chr(mut a: tilebox.app.App) needs { std.sys.Process } {
     }
 }
 
-priv fn close_lab(move vm: LabMachine) needs { std.sys.Process } {
-    match move vm { .Off => {}, .Running(child) => std.sys.IoChild.abort(move child) }
+priv fn close_lab(move vm: LabMachine) needs { std.sys.Process, std.sys.Fs } {
+    match move vm {
+        .Off => {}
+        .Running(child, _) => std.sys.IoChild.abort(move child)
+        .Fetching(child, tmp, _, _) => { std.sys.IoChild.abort(move child); remove_download(tmp) }
+    }
 }
 
-priv fn lab_tick(mut a: tilebox.app.App, move vm: LabMachine) -> LabMachine needs { std.sys.Process, std.sys.Fs } {
+priv const CHR_RAW_LIMIT: u64 = 536_870_912
+priv const CHR_ZIP_LIMIT: u64 = 134_217_728
+
+priv fn chr_version(version: str) -> bool {
+    if version.len() < 3 || version.len() > 20 { return false }
+    let parts = version.split(".")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 4 { return false }
+        for c in p.chars() { if c < 48 || c > 57 { return false } }
+    }
+    true
+}
+
+priv fn chr_url(version: str) -> str { "https://download.mikrotik.com/routeros/$version/chr-$version.img.zip" }
+
+priv fn chr_folder() -> Option<str> needs { std.sys.Env } {
+    let .Some(dir) = settings_dir() else { return .None }
+    let path = std.path.join(dir, "chr")
+    if lab_path(path) { .Some(path) } else { .None }
+}
+
+priv fn detect_qemu() -> str needs { std.sys.Env, std.sys.Fs } {
+    let name = if std.os.target() is .Windows { "qemu-system-x86_64.exe" } else { "qemu-system-x86_64" }
+    if std.sys.which(name, .BinaryOnly) is .Some(path) {
+        if qemu_name(path) && regular_file(path) { return path }
+    }
+    let candidates: Vec<str> = ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/local/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64"]
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("ProgramFiles") is .Some(dir) {
+            candidates.push(std.path.join(dir, "qemu/qemu-system-x86_64.exe"))
+        }
+    }
+    for path in candidates { if qemu_name(path) && regular_file(path) { return path.clone() } }
+    ""
+}
+
+priv fn fetch_command(curl: str, version: str, tmp: str) -> std.sys.Command {
+    let c = std.sys.command(curl)
+    c.args = ["--disable", "--proto", "=https", "--fail", "--silent", "--show-error", "--connect-timeout", "15", "--max-time", "180", "--max-filesize", "134217728", "--output", tmp.clone(), "--", chr_url(version)]
+    c
+}
+
+priv fn remove_download(tmp: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn finish_download(mut a: tilebox.app.App, tmp: str, image: str, version: str) needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(tmp, CHR_ZIP_LIMIT) catch { std.sys.IoError { .. } => { a.lab_status = "Downloaded ZIP is missing or exceeds size limit."; return } }
+    let opts = zip.Options { max_entries: 8, max_archive_bytes: CHR_ZIP_LIMIT, max_entry_bytes: CHR_RAW_LIMIT, max_inflated_bytes: CHR_RAW_LIMIT, max_inflate_bytes: CHR_RAW_LIMIT }
+    let archive = zip.Archive.from_bytes_with(raw.view_of(), opts) catch { _ => { a.lab_status = "Invalid or oversized image ZIP."; return } }
+    let disk = archive.bytes("chr-$version.img", opts) catch { _ => { a.lab_status = "ZIP lacks the expected valid raw image."; return } }
+    if disk.is_empty() || (std.sys.Fs.exists(image) ?? true) { a.lab_status = "Image is empty or already exists; no overwrite."; return }
+    try {
+        std.sys.Fs.write_atomic(image, disk)?
+        a.lab_image = image.clone()
+        a.lab_status = "Image downloaded and extracted. Choose a launch mode."
+    } catch { std.sys.IoError { .. } => a.lab_status = "Could not save the extracted image." }
+}
+
+priv fn copy_disk(source: str, dest: str, replace: bool) -> bool needs { std.sys.Fs } {
+    if !chr_image(source) || !chr_image(dest) || source == dest { return false }
+    if !replace && (std.sys.Fs.exists(dest) ?? true) { return false }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(source, CHR_RAW_LIMIT) catch { std.sys.IoError { .. } => return false }
+    if raw.view_of().is_empty() { return false }
+    try { std.sys.Fs.write_atomic(dest, raw.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn lab_tick(mut a: tilebox.app.App, move vm: LabMachine) -> LabMachine needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let request = std.mem.replace(mut a.lab_request, .None)
-    let running = vm is .Running(_)
-    if a.lab_running != running { a.lab_running = running; a.repaint = true }
-    if request is .Some(.Download) {
-        download_chr(mut a)
+    let running = vm is .Running(_, _)
+    let fetching = vm is .Fetching(_, _, _, _)
+    if a.lab_running != running || a.lab_fetching != fetching { a.lab_running = running; a.lab_fetching = fetching; a.repaint = true }
+    if a.lab_open && !a.lab_detected {
+        a.lab_detected = true
+        if a.lab_qemu.is_empty() { a.lab_qemu = detect_qemu() }
         a.repaint = true
+    }
+    if request is .Some(.Detect) {
+        a.lab_qemu = detect_qemu()
+        a.lab_status = if a.lab_qemu.is_empty() { "QEMU not detected. Install QEMU and enter its absolute path." } else { "Installed QEMU detected." }
+        a.repaint = true
+    }
+    if request is .Some(.Export) { lab_export(mut a); a.repaint = true }
+    if request is .Some(.Import) { lab_import(mut a); a.repaint = true }
+    if request is .Some(.Download) { download_chr(mut a); a.repaint = true }
+    let folder = chr_folder() ?? ""
+    let persistent = std.path.join(folder, "persistent.img")
+    let checkpoint = std.path.join(folder, "checkpoint.img")
+    if a.lab_open && !folder.is_empty() {
+        let ready = regular_file(persistent)
+        let saved = regular_file(checkpoint)
+        if ready != a.lab_disk_ready || saved != a.lab_disk_snapshot { a.lab_disk_ready = ready; a.lab_disk_snapshot = saved; a.repaint = true }
     }
     match move vm {
         .Off => {
-            if request is .Some(.Start) {
+            if request is .Some(.Fetch) {
+                if !a.lab_open || folder.is_empty() || !chr_version(a.lab_version) {
+                    a.lab_status = "Enter a numeric RouterOS release version, such as 7.16.2."; a.repaint = true; return .Off
+                }
+                let image = std.path.join(folder, "chr-${a.lab_version}.img")
+                let tmp = std.path.join(folder, "chr-${a.lab_version}.download.zip")
+                if regular_file(image) { a.lab_image = image; a.lab_status = "Cached raw image selected."; a.repaint = true; return .Off }
+                if (std.sys.Fs.exists(tmp) ?? true) { a.lab_status = "An unfinished download exists. Remove its .download.zip file from the CHR directory before retrying."; a.repaint = true; return .Off }
+                let curl = std.sys.which(if std.os.target() is .Windows { "curl.exe" } else { "curl" }, .BinaryOnly) ?? ""
+                if !lab_path(curl) { a.lab_status = "curl is required for integrated downloads. Use the browser fallback."; a.repaint = true; return .Off }
+                try {
+                    std.sys.Fs.make_dir_all(folder)?
+                    let child = std.sys.spawn_io(fetch_command(curl, a.lab_version, tmp), process_options())?
+                    a.lab_fetching = true
+                    a.lab_status = "Downloading official RouterOS image over HTTPS..."
+                    a.repaint = true
+                    return .Fetching(move child, tmp, image, a.lab_version.clone())
+                } catch { std.sys.IoError { .. } => { a.lab_status = "Could not start image download."; a.repaint = true } }
+            }
+            if request is .Some(.DiskCreate) || request is .Some(.DiskSnapshot) || request is .Some(.DiskRestore) {
+                if folder.is_empty() { a.lab_status = "No local storage directory is available."; a.repaint = true; return .Off }
+                try {
+                    std.sys.Fs.make_dir_all(folder)?
+                    a.lab_status = if request is .Some(.DiskCreate) {
+                        if copy_disk(a.lab_image, persistent, false) { "Persistent copy created. Original image preserved." } else { "Could not create copy, or a persistent disk already exists." }
+                    } else if request is .Some(.DiskSnapshot) {
+                        if copy_disk(persistent, checkpoint, true) { "Offline disk checkpoint saved." } else { "Could not save disk checkpoint." }
+                    } else {
+                        if copy_disk(checkpoint, persistent, true) { "Disk restored from checkpoint." } else { "Could not restore disk." }
+                    }
+                } catch { std.sys.IoError { .. } => a.lab_status = "Could not open the CHR directory." }
+                a.repaint = true
+                return .Off
+            }
+            if request is .Some(.Start) || request is .Some(.StartPersistent) {
                 if !(a.phase is .SignedOut) || !a.lab_open { return .Off }
+                let keep = request is .Some(.StartPersistent)
+                let image = if keep { persistent.clone() } else { a.lab_image.clone() }
                 if !qemu_name(a.lab_qemu) || !regular_file(a.lab_qemu) {
                     a.lab_status = "Select an installed qemu-system-x86_64 executable using its absolute path."
-                } else if !chr_image(a.lab_image) || !regular_file(a.lab_image) {
-                    a.lab_status = "Select an existing extracted x86-64 CHR raw .img, not a ZIP, URL or device."
+                } else if !chr_image(image) || !regular_file(image) {
+                    a.lab_status = "Select or create an existing extracted x86-64 CHR raw .img."
                 } else {
                     try {
-                        let child = std.sys.spawn_io(chr_command(a.lab_qemu, a.lab_image), process_options())?
+                        let child = std.sys.spawn_io(chr_command_mode(a.lab_qemu, image, keep), process_options())?
                         a.lab_running = true
+                        a.lab_persistent = keep
                         a.lab_status = "VM launched. Complete initial setup in the QEMU console before logging in."
                         a.repaint = true
-                        return .Running(move child)
-                    } catch { std.sys.IoError { .. } => {
-                        a.lab_status = "QEMU could not launch. Check its runtime installation and image permissions."
-                    } }
+                        return .Running(move child, keep)
+                    } catch { std.sys.IoError { .. } => { a.lab_status = "QEMU could not launch. Check its runtime installation and image permissions." } }
                 }
                 a.repaint = true
             }
             .Off
         }
-        .Running(child) => {
+        .Running(child, keep) => {
+            a.lab_persistent = keep
             if request is .Some(.Stop) {
                 std.sys.IoChild.abort(move child)
                 a.lab_running = false
-                a.lab_status = "VM stopped. Changes discarded."
+                a.lab_status = if keep { "VM force-stopped. Disk retained; an abrupt stop can corrupt the guest filesystem." } else { "VM stopped. Changes discarded." }
                 a.repaint = true
                 return .Off
             }
@@ -128,11 +258,28 @@ priv fn lab_tick(mut a: tilebox.app.App, move vm: LabMachine) -> LabMachine need
             if done is .Some(_) {
                 let _ = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } }
                 a.lab_running = false
-                a.lab_status = "QEMU exited. If it failed to boot, check the image, console support and local port availability."
+                a.lab_status = if keep { "QEMU exited. Persistent disk retained." } else { "QEMU exited. Disposable changes discarded." }
                 a.repaint = true
                 return .Off
             }
-            .Running(move child)
+            .Running(move child, keep)
+        }
+        .Fetching(child, tmp, image, version) => {
+            if request is .Some(.Stop) {
+                std.sys.IoChild.abort(move child); remove_download(tmp)
+                a.lab_fetching = false; a.lab_status = "Download cancelled."; a.repaint = true; return .Off
+            }
+            let done = child.try_wait() catch { std.sys.IoError { .. } => {
+                std.sys.IoChild.abort(move child); remove_download(tmp)
+                a.lab_fetching = false; a.lab_status = "Download process failed."; a.repaint = true; return .Off
+            } }
+            if done is .Some(_) {
+                let result = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } }
+                if result is std.sys.Exit.Code { code: 0 } { finish_download(mut a, tmp, image, version) } else { a.lab_status = "Download failed. Check the version, internet connection and curl certificate trust." }
+                remove_download(tmp)
+                a.lab_fetching = false; a.repaint = true; return .Off
+            }
+            .Fetching(move child, tmp, image, version)
         }
     }
 }
@@ -149,4 +296,48 @@ test "CHR launch uses disposable raw disk and loopback restricted networking" {
     assert !chr_image("relative.img")
     assert !chr_image("/tmp/file,format=qcow2.img")
     assert !chr_image("/tmp/chr.img.zip")
+}
+
+priv fn lab_export(mut a: tilebox.app.App) needs { std.sys.Fs } {
+    if !lab_path(a.lab_file) || !a.lab_file.ends_with(".json") { a.lab_status = "Enter a new absolute .json file path."; return }
+    if (std.sys.Fs.exists(a.lab_file) catch { std.sys.IoError { .. } => true }) { a.lab_status = "Export will not overwrite an existing file."; return }
+    let text = std.json.encode(a.lab_project)
+    if text.len() > tilebox.app.LAB_LIMIT { a.lab_status = "Lab exceeds export limit."; return }
+    try {
+        std.sys.Fs.write_atomic(a.lab_file, std.bytes.of_str(text))?
+        a.lab_status = "Lab exported. Treat configuration comments and IPs as sensitive."
+    } catch { std.sys.IoError { .. } => a.lab_status = "Could not export lab." }
+}
+
+priv fn lab_import(mut a: tilebox.app.App) needs { std.sys.Fs } {
+    if !a.lab_project.nodes.is_empty() || !a.lab_in_use.is_empty() { a.lab_status = "Import requires an empty lab. Export and remove the existing nodes first."; return }
+    if !lab_path(a.lab_file) || !a.lab_file.ends_with(".json") { a.lab_status = "Enter an absolute lab .json file path."; return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(a.lab_file, tilebox.app.LAB_LIMIT) catch { std.sys.IoError { .. } => { a.lab_status = "Could not read the lab file (size or path)."; return } }
+    let p = std.json.decode<tilebox.app.LabProject>(std.text.from_utf8_lossy(bytes.view_of())) catch { std.json.Bad { .. } => { a.lab_status = "Invalid lab JSON."; return } }
+    if !tilebox.app.valid_lab_project(p) { a.lab_status = "Lab rejected: invalid topology or configuration."; return }
+    // Imported lab IDs must not accidentally match previous per-node layouts or audit snapshots.
+    let offset = a.lab_project.next_id - 1
+    if p.next_id + offset > 1_000_000 { a.lab_status = "Lab ID limit reached."; return }
+    for i in 0..p.nodes.len() { p.nodes[i].id += offset }
+    for i in 0..p.links.len() { p.links[i].a += offset; p.links[i].b += offset }
+    p.next_id += offset
+    a.lab_project = p
+    a.lab_selected = 0
+    a.lab_link_from = 0
+    a.lab_changed()
+    a.lab_status = "Lab imported. No routers were started automatically."
+}
+
+test "version manager constructs only official numeric release URLs" {
+    assert chr_version("7.16.2")
+    assert chr_version("7.20")
+    assert !chr_version("7.16/../../")
+    assert !chr_version("7..2")
+    assert !chr_version("7.16rc2")
+    let c = fetch_command("/usr/bin/curl", "7.16.2", "/tmp/chr.zip")
+    assert c.args[0] == "--disable"
+    assert c.args.contains("=https")
+    assert c.args.contains("https://download.mikrotik.com/routeros/7.16.2/chr-7.16.2.img.zip")
+    assert !c.args.contains("--insecure")
+    assert !chr_command_mode("/usr/bin/qemu-system-x86_64","/tmp/persistent.img",true).args.contains("-snapshot")
 }

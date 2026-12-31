@@ -69,6 +69,7 @@ test "lab page draws and preset button opens router at both window sizes" {
         a.update(.PickTheme(theme_index("bloodbox")))
         a.update(.Resized(size.0, size.1))
         a.update(.OpenLab)
+        a.update(.LabPage(false))
         let w = ui.Scene.open<Msg>(4096, size.0, size.1)
         let sh = ui.FakeShell {}
         let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
@@ -76,5 +77,80 @@ test "lab page draws and preset button opens router at both window sizes" {
         w.input_with(mut a, .Activate { id: launch }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
         assert a.demo is .Some(_)
         assert !a.lab_open
+    }
+}
+
+test "lab topology persists, validates and restores named independent routers" {
+    let a = App.start()
+    a.update(.OpenLab)
+    a.update(.LabAdd("office"))
+    a.update(.LabName("Core gateway"))
+    a.update(.LabRename)
+    a.update(.LabAdd("switch"))
+    a.update(.LabSelect(1))
+    a.update(.LabLink)
+    a.update(.LabSelect(2))
+    assert a.lab_project.links.len() == 1
+    assert a.lab_project.traffic(1) == 1
+    a.update(.LabLoad(1,4))
+    assert a.lab_project.traffic(1) == 4
+    a.update(.LabEdgeToggle(0))
+    assert a.lab_project.traffic(1) == 0
+    a.update(.LabEdgeToggle(0))
+    a.update(.LabPower(2))
+    assert a.lab_project.traffic(1) == 0
+    a.update(.LabPower(2))
+    a.update(.LabPosition(1,200,300))
+    a.update(.LabCheckpoint(1))
+    assert a.lab_project.nodes[0].checkpoints.len() == 1
+    assert valid_lab_project(a.lab_project)
+    let serialized = std.json.encode(a.lab_project)
+    let decoded = std.json.decode<LabProject>(serialized)?
+    assert decoded == a.lab_project
+    let invalid = decoded.clone()
+    invalid.links.push(LabEdge { a: 2, b: 1 })
+    assert !valid_lab_project(invalid)
+    a.update(.LabRestore(1,0))
+    assert a.lab_project.nodes[0].config is .Some(_)
+    a.update(.LabLaunch(1))
+    a.pump_demo()
+    a.pump_demo()
+    assert a.phase is .Online
+    assert a.router_name() == "Core gateway"
+    a.update(.Do(.Disconnect))
+    assert a.lab_node == 0
+    assert a.lab_project.nodes.len() == 2
+    a.update(.OpenLab)
+    a.update(.LabRemove(1))
+    assert a.lab_project.nodes.len() == 2
+    a.update(.LabRemove(1))
+    assert a.lab_project.nodes.len() == 1 && a.lab_project.links.is_empty()
+}
+
+test "all persistent presets have valid redacted configuration" {
+    for p in lab_presets() {
+        let sim = tilebox.ros.Sim.preset(p.id)
+        let config = sim.config()
+        assert tilebox.ros.valid_sim_config(config,p.id)
+        let restored = tilebox.ros.Sim.from_config(p.id, config.clone())
+        assert restored.config() == config
+    }
+}
+
+test "populated lab canvas renders at full and minimum window sizes" {
+    let sizes: [(f32,f32); 2] = [(1360.0,860.0),(900.0,600.0)]
+    for size in sizes {
+        let a = App.start()
+        a.update(.PickTheme(theme_index("bloodbox")))
+        a.update(.Resized(size.0,size.1))
+        a.update(.OpenLab)
+        a.update(.LabAdd("office"))
+        a.update(.LabAdd("switch"))
+        a.update(.LabSelect(1))
+        a.update(.LabLink)
+        a.update(.LabSelect(2))
+        let w = ui.Scene.open<Msg>(4096,size.0,size.1)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN,s,mut v) })
     }
 }

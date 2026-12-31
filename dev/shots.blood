@@ -23,7 +23,17 @@ pub fn scene(name: str) -> tilebox.app.App {
     let a = tilebox.app.App.start()
     if name.ends_with("-classic") { a.classic_ui = true }
     for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
-    if name.starts_with("lab") { a.update(.OpenLab); return a }
+    if name.starts_with("lab") {
+        a.update(.OpenLab)
+        if name.starts_with("lab-presets") { a.update(.LabPage(false)); return a }
+        for preset in ["isp", "office", "switch", "branch", "clean"] { a.update(.LabAdd(preset.clone())) }
+        for (id,x,y) in [(1u64,480u64,30u64),(2u64,480u64,340u64),(3u64,480u64,680u64),(4u64,40u64,900u64),(5u64,920u64,900u64)] { a.update(.LabPosition(id,x,y)) }
+        for (one,two) in [(1u64,2u64),(2u64,3u64),(3u64,4u64),(3u64,5u64)] { a.update(.LabSelect(one)); a.update(.LabLink); a.update(.LabSelect(two)) }
+        a.update(.LabEdgeToggle(3))
+        a.update(.LabSelect(2))
+        a.update(.LabCheckpoint(2))
+        return a
+    }
     if name == "settings-start" { a.update(.OpenSettings); return a }
     if name == "signin" || name == "signin-new" {
         a.host = "192.168.88.1"
@@ -106,10 +116,10 @@ pub fn scene(name: str) -> tilebox.app.App {
         a.update(.FormSave)
         run_demo(mut a, 9)
     }
-    if name == "operations" || name == "topology" || name == "monitor" || name == "backups" {
+    if name.starts_with("operations") || name == "topology" || name == "monitor" || name == "backups" {
         a.update(.SpaceName("Operations"))
         a.update(.SpaceAdd)
-        if name == "operations" {
+        if name.starts_with("operations") {
             for sc in [tilebox.app.TOPOLOGY, tilebox.app.MONITOR, tilebox.app.INSPECTION] { a.update(.Do(.Open(sc))) }
             a.update(.MonitorInterface("ether1"))
         } else {

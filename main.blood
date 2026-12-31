@@ -67,6 +67,25 @@ priv fn store_settings(s: tilebox.app.Settings) needs { std.sys.Env, std.sys.Fs 
     std.sys.Fs.write_atomic(std.path.join(dir, "settings.json"), std.bytes.of_str(std.json.encode(s)))?
 }
 
+/// Lab fixtures are stored separately from real connection preferences.
+priv fn load_lab() -> Option<tilebox.app.LabProject> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = settings_dir() else { return .None }
+    let path = std.path.join(dir, "router-lab.json")
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(tilebox.app.LabProject {}) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, tilebox.app.LAB_LIMIT) catch { std.sys.IoError { .. } => return .None }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let project = std.json.decode<tilebox.app.LabProject>(text) catch { std.json.Bad { .. } => return .None }
+    if tilebox.app.valid_lab_project(project) { .Some(project) } else { .None }
+}
+
+priv fn store_lab(project: tilebox.app.LabProject) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = settings_dir() else { return }
+    let text = std.json.encode(project)
+    if text.len() > tilebox.app.LAB_LIMIT { return }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "router-lab.json"), std.bytes.of_str(text))?
+}
+
 /// The open connection, if there is one.
 priv linear enum Link {
     Off
@@ -391,6 +410,12 @@ priv fn tab_info(a: tilebox.app.App) -> tilebox.app.TabInfo {
 priv fn sync_prefs(mut dest: tilebox.app.App, src: tilebox.app.App) {
     dest.theme = src.theme
     dest.classic_ui = src.classic_ui
+    if dest.lab_revision != src.lab_revision {
+        dest.lab_project = src.lab_project.clone()
+        dest.lab_revision = src.lab_revision
+    }
+    dest.lab_in_use = src.lab_in_use.clone()
+    dest.lab_storage_blocked = src.lab_storage_blocked
     if dest.layouts != src.layouts { dest.layouts = src.layouts.clone() }
     if dest.saved != src.saved { dest.saved = src.saved.clone() }
     if dest.snapshot_serial != src.snapshot_serial {
@@ -411,6 +436,13 @@ priv fn collect_prefs(mut active: tilebox.app.App, mut other: tilebox.app.App) {
         active.settings_due = true
         other.settings_due = false
     }
+    if other.lab_due {
+        active.lab_project = other.lab_project.clone()
+        active.lab_revision = other.lab_revision
+        active.lab_due = true
+        active.repaint = true
+        other.lab_due = false
+    }
     if other.save_due { active.saved = other.saved.clone(); active.save_due = true; other.save_due = false }
 }
 
@@ -424,6 +456,10 @@ priv fn update_tabs(mut a: tilebox.app.App, parked: Vec<tilebox.app.App>) {
     for p in parked { tabs.push(tab_info(p)) }
     tabs.sort_by { x, y => x.id.cmp(y.id) }
     if a.tabs != tabs { a.tabs = tabs; a.repaint = true }
+    let in_use: Vec<u64> = []
+    if a.lab_node != 0 { in_use.push(a.lab_node) }
+    for p in parked { if p.lab_node != 0 { in_use.push(p.lab_node) } }
+    if a.lab_in_use != in_use { a.lab_in_use = in_use; a.repaint = true }
 }
 
 priv fn swap_tab(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, i: u64) {
@@ -436,9 +472,11 @@ priv fn swap_tab(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, i: u6
     next.near_problem = a.near_problem.clone()
     next.settings_due = a.settings_due
     next.save_due = a.save_due
+    next.lab_due = a.lab_due
     next.repaint = true
     a.settings_due = false
     a.save_due = false
+    a.lab_due = false
     a.tab_request = .None
     let previous = std.mem.replace(mut a, next)
     parked.push(previous)
@@ -507,6 +545,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         a.saved = load_saved()
         a.apply(load_settings())
+        if load_lab() is .Some(project) { a.lab_project = project.clone() } else { a.lab_storage_blocked = true }
+        a.lab_revision = 1
         for x in args {
             if x == "--demo" { a.update(.Demo) }
         }
@@ -538,12 +578,17 @@ pub fn main() -> u8 {
                 last_store = a.now
                 store_settings(a.settings()) catch { std.sys.IoError { .. } => a.say("Could not save the settings.", .Warn) }
             }
+            if a.lab_due {
+                a.lab_due = false
+                if !a.lab_storage_blocked { store_lab(a.lab_project) catch { std.sys.IoError { .. } => a.say("Could not save the router lab.", .Warn) } }
+            }
             if a.save_due {
                 a.save_due = false
                 store_saved(a.saved) catch { std.sys.IoError { .. } => a.say("Could not save the list of routers.", .Warn) }
             }
         }
         if a.settings_due { store_settings(a.settings()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save BloodBox settings.") } }
+        if a.lab_due && !a.lab_storage_blocked { store_lab(a.lab_project) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save router lab.") } }
         close_lab(move lab_vm)
         close_radar(move radar)
         for slot in move links {

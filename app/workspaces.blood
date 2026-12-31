@@ -24,13 +24,14 @@ pub struct SavedLayout {
     pub user: str = ""
     pub demo: bool = false
     pub preset: str = "office"
+    pub lab_node: u64 = 0
     pub secure: bool = false
     pub active: u64 = 0
     pub spaces: Vec<SavedSpace> = []
 }
 
 priv fn App.layout_matches(a: App, l: SavedLayout) -> bool {
-    if a.demo is .Some(_) { return l.demo && l.preset == a.demo_preset }
+    if a.demo is .Some(_) { return l.demo && l.preset == a.demo_preset && l.lab_node == a.lab_node }
     !l.demo && l.host == a.host && l.port == a.port && l.user == a.user && l.secure == a.secure
 }
 
@@ -50,7 +51,7 @@ pub fn App.keep_layout(mut a: App) {
         host: if demo { "" } else { a.host.clone() }
         port: if demo { "" } else { a.port.clone() }
         user: if demo { "" } else { a.user.clone() }
-        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, secure: !demo && a.secure, active: a.space
+        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, lab_node: if demo { a.lab_node } else { 0 }, secure: !demo && a.secure, active: a.space
     }
     for s in a.spaces {
         let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus }
