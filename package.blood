@@ -1,8 +1,13 @@
 Package {
     name: "tilebox"
-    version: "0.2.0"
+    version: "0.3.0"
     windows: Windows { product: "BloodBox", description: "BloodBox RouterOS workspace" }
     entry: "tilebox.main"
+    ffi: Ffi {
+        symbols: ["bb_tls_new", "bb_tls_free", "bb_tls_step", "bb_tls_feed", "bb_tls_take", "bb_tls_read", "bb_tls_write"]
+        common: Link { c_sources: ["native/tls.c"], c_flags: ["-std=c11"] }
+        linux: Link { libs: ["dl"] }
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

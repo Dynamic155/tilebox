@@ -19,6 +19,8 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         } else {
             sign_in(a, c, mut v, vp)
         }
+        sessionbar(a, c, mut v, vp)
+        if a.workspace_open && a.phase is .Online { workspace_panel(a, c, mut v, vp) }
         if a.settings_open { settings_page(a, looks, c, mut v, vp) }
         toasts(a, c, mut v, vp)
     }
@@ -27,6 +29,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
 
 priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewSession)
     v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings)
     if !(a.phase is .Online) { return }
     let ctrl = ui.Mods { cmd: true }
@@ -89,9 +92,9 @@ priv fn labelled(mut v: ui.View<Msg>, c: Colors, key: str, label: str, w: f32, b
 priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let busy = a.phase is .Connecting
     let w: f32 = 780.0
-    let h: f32 = 470.0
+    let h: f32 = if a.secure { 565.0 } else { 500.0 }
     let x = std.num.max((vp.w - w) / 2.0, 0.0)
-    let y = std.num.max((vp.h - h) / 2.0, 0.0)
+    let y = std.num.max((vp.h - h) / 2.0, SESSIONBAR)
     v.col("sign", placed(x, y, w, h)) { mut v =>
         let card = v.style(ui.Style { bg: .Some(c.pane), radius: 14.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
         v.row("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card }) { mut v =>
@@ -114,7 +117,7 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                     }
                     labelled(mut v, c, "port", "API port", 80.0) { mut v =>
                         let st = field_style(mut v, c, a.port.is_empty())
-                        v.field("f", "8728", a.port, ui.FieldSpec { style: st }) { move t => Msg.Port(t) }
+                        v.field("f", if a.secure { "8729" } else { "8728" }, a.port, ui.FieldSpec { style: st }) { move t => Msg.Port(t) }
                         v.on_key(.Enter, ui.Mods {}, .Connect)
                     }
                 }
@@ -124,6 +127,18 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                     v.on_key(.Enter, ui.Mods {}, .Connect)
                 }
                 labelled(mut v, c, "pass", "Password", 324.0) { mut v => secret(a, c, mut v) }
+                if !busy {
+                    v.row("transport", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, c, "tls", "Verified TLS", if a.secure { .Primary } else { .Normal }, .Fixed { pt: 155.0 }, .TlsMode(true))
+                        button(mut v, c, "plain", "Plain API", if a.secure { .Normal } else { .Primary }, .Fixed { pt: 163.0 }, .TlsMode(false))
+                    }
+                    if a.secure {
+                        labelled(mut v, c, "ca", "Trusted CA certificate (.pem)", 324.0) { mut v =>
+                            let st = field_style(mut v, c, a.ca_path.is_empty())
+                            v.field("f", "Path to CA PEM file", a.ca_path, ui.FieldSpec { style: st }) { move t => Msg.CaPath(t) }
+                        }
+                    }
+                }
                 if busy {
                     button(mut v, c, "stop", "Connecting. Click to cancel", .Normal, .Fixed { pt: 324.0 }, .Cancel)
                 } else {
@@ -134,7 +149,7 @@ priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                 }
                 if a.problem.is_empty() {
                     let s = ink(mut v, c.faint, 12.0, ui.FACE_REGULAR)
-                    v.text_box("note", "This connection is unencrypted on every port. Use a trusted management network or VPN.", .Fixed { pt: 324.0 }, .Hug, s)
+                    v.text_box("note", if a.secure { "TLS 1.2+ · certificate chain and address verified. Requires OpenSSL 3." } else { "Unencrypted connection. Use only a trusted management network or VPN." }, .Fixed { pt: 324.0 }, .Hug, s)
                 } else {
                     let s = ink(mut v, c.bad, 12.5, ui.FACE_MEDIUM)
                     v.text_box("problem", a.problem, .Fixed { pt: 324.0 }, .Hug, s)
@@ -228,22 +243,25 @@ priv fn router_row(mut v: ui.View<Msg>, c: Colors, on: bool) -> ui.StyleId {
 // Frame
 
 priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
-    v.row("top", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: TOPBAR }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+    v.col("toolbar", placed(0.0, SESSIONBAR, vp.w, TOPBAR - SESSIONBAR)) { mut v =>
+    v.row("top", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: TOPBAR - SESSIONBAR }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
         v.row("brand", ui.Box { w: .Fixed { pt: SIDEBAR - 24.0 }, align: .Center, gap: 10.0 }) { mut v =>
             logo(mut v, c, 20.0)
             line(mut v, "name", a.router_name(), SIDEBAR - 60.0, c.text, 14.0, ui.FACE_SEMIBOLD)
         }
-        for i in 0..a.spaces.len() {
+        let shown = if vp.w >= 1200.0 { std.num.min(a.spaces.len(), 4) } else { 0u64 }
+        for i in 0..shown {
             let on = i == a.space
             let st = v.style(ui.Style {
                 radius: 7.0, pad: ui.Insets.xy(12.0, 5.0), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
                 bg: .Some(if on { c.raised } else { c.desk }), color: .Some(if on { c.text } else { c.muted })
                 hover_bg: .Some(ui.Color.over_srgb(c.desk, c.text, 0.1))
             })
-            v.button_box("space$i", a.spaces[i].name, .Hug, .Fixed { pt: 28.0 }, st, .Do(.Go(i)))
+            v.button_box("space$i", a.spaces[i].name, .Fixed { pt: 88.0 }, .Fixed { pt: 28.0 }, st, .Do(.Go(i)))
         }
+        button(mut v, c, "spaces", "Workspaces", if a.space >= 4 || vp.w < 1200.0 { .Primary } else { .Normal }, .Fixed { pt: 106.0 }, .Workspaces)
         v.space()
-        if a.demo is .Some(_) { chip(mut v, c, "demo", "Demo router", c.warn) }
+        if a.demo is .Some(_) && vp.w >= 1200.0 { chip(mut v, c, "demo", "Demo router", c.warn) }
         icon_button(mut v, c, "undo", "undo", "Undo router history (not limited to BloodBox)", false, .Do(.Undo))
         icon_button(mut v, c, "redo", "redo", "Redo router history (not limited to BloodBox)", false, .Do(.Redo))
         let find = v.style(ui.Style {
@@ -260,6 +278,7 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
         }
         icon_button(mut v, c, "settings", "settings", "Settings", false, .OpenSettings)
         button(mut v, c, "off", "Disconnect", .Ghost, .Hug, .Do(.Disconnect))
+    }
     }
 }
 
@@ -281,8 +300,8 @@ priv fn statusbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                 v.text("host", "Simulated router", quiet)
             } else {
                 line(mut v, "host", "${a.user}@${a.host}:${a.port}", 238.0, c.muted, 11.5, ui.FACE_REGULAR)
-                let warn = ink(mut v, c.warn, 11.5, ui.FACE_MEDIUM)
-                v.text("transport", "Unencrypted API", warn)
+                let warn = ink(mut v, if a.tls_verified { c.good } else { c.warn }, 11.5, ui.FACE_MEDIUM)
+                v.text("transport", if a.tls_verified { "Verified TLS" } else { "Unencrypted API" }, warn)
             }
             v.space()
             if problems > 0 { v.text("problems", "$problems read errors", active) }
@@ -297,9 +316,9 @@ priv fn sidebar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let shown: Vec<u64> = []
     for t in a.arrange().tiles { if a.pane_at(t.pane) is .Some(p) { shown.push(a.panes[p].screen) } }
     v.col("side", placed(0.0, TOPBAR, SIDEBAR, vp.h - TOPBAR - STATUSBAR)) { mut v =>
-        v.col("menu", ui.Box { w: .Fixed { pt: SIDEBAR }, gap: 1.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.scroll("menu", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fixed { pt: vp.h - TOPBAR - STATUSBAR }, gap: 1.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             let group = ""
-            for i in 1..SHOWN {
+            for i in visible_screens() {
                 let s = a.screens[i]
                 if s.group != group {
                     group = s.group.clone()
@@ -460,6 +479,10 @@ priv fn pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.View<Ms
         .Log => log(a, p, room, c, mut v)
         .Command => command(a, p, room, c, mut v)
         .Menus => browser(a, p, room, c, mut v)
+        .Topology => topology(a, room, c, mut v)
+        .Monitor => monitor(a, room, c, mut v)
+        .Backups => backups(a, room, c, mut v)
+        .Inspection => inspector(a, room, c, mut v)
     }
 }
 
@@ -481,11 +504,13 @@ priv fn launcher(a: App, id: u32, room: tilebox.tile.Area, c: Colors, mut v: ui.
     let cols: u64 = if room.w > 620.0 { 3 } else if room.w > 400.0 { 2 } else { 1 }
     let w = (room.w - 32.0 - 8.0 * (cols - 1).to_f32()) / cols.to_f32()
     v.scroll("pick", ui.Box { h: .Fixed { pt: room.h }, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
-        let i: u64 = 1
-        while i < SHOWN {
+        let items = visible_screens()
+        let i: u64 = 0
+        while i < items.len() {
             let from = i
             v.row_ix(from, ui.Box { gap: 8.0 }) { mut v =>
-                for k in from..std.num.min(from + cols, SHOWN) {
+                for n in from..std.num.min(from + cols, items.len()) {
+                    let k = items[n]
                     let s = a.screens[k]
                     let st = v.style(ui.Style {
                         bg: .Some(c.raised), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0)
@@ -892,6 +917,7 @@ priv fn scrim(mut v: ui.View<Msg>, vp: ui.Size, key: str, body: (mut ui.View<Msg
     v.stack(key, ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v =>
         // A layer over the whole window blocks the keys declared outside it, so Escape goes here too.
         v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewSession)
         body(mut v)
     }
 }
@@ -916,6 +942,7 @@ priv fn drawer(mut v: ui.View<Msg>, c: Colors, vp: ui.Size, key: str, title: str
 
 /// Commands worth a warning before they run.
 priv fn warning_for(path: str) -> str {
+    if path == "/system/backup/save" { return "The encrypted backup stays in the router’s Files menu. Keep the password safe and retrieve the backup over a secure link." }
     if path.ends_with("/reboot") { return "The router restarts at once. Everyone connected through it is cut off for a minute or two." }
     if path.ends_with("/shutdown") { return "The router turns off at once and stays off until someone restores its power." }
     if path.contains("reset-configuration") { return "This erases the router's configuration and restarts it." }

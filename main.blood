@@ -72,13 +72,15 @@ priv linear enum Link {
     Off
     Opening(std.os.Fd)
     Open(std.os.Fd)
+    Secure { fd: std.os.Fd, handle: u64, wire: std.bytes.Bytes, ready: bool, retry: u64 }
 }
 
-priv fn drop_link(move l: Link) needs { std.sys.Net } {
+priv fn drop_link(move l: Link) needs { std.sys.Net, TlsNative } {
     match move l {
         .Off => {}
         .Opening(fd) => std.sys.Net.close_quiet(move fd)
         .Open(fd) => std.sys.Net.close_quiet(move fd)
+        .Secure { fd, handle, .. } => { TlsNative.free(handle); std.sys.Net.close_quiet(move fd) }
     }
 }
 
@@ -87,7 +89,7 @@ priv fn waiting(e: std.sys.IoError) -> bool {
 }
 
 /// Starts a connection. Host names are looked up first.
-priv fn dial(mut a: tilebox.app.App) -> Link needs { std.sys.Net, std.sys.Dns } {
+priv fn dial(mut a: tilebox.app.App) -> Link needs { std.sys.Net, std.sys.Dns, TlsNative } {
     a.dial = false
     let port = (std.num.parse_u64(a.port) ?? 8728).to_u16()
     let found: Vec<std.sys.SocketAddr> = try {
@@ -104,7 +106,7 @@ priv fn dial(mut a: tilebox.app.App) -> Link needs { std.sys.Net, std.sys.Dns } 
     }
     try {
         match move std.sys.Net.connect_start(found[0])? {
-            .Connected { fd } => { a.link_up(); .Open(move fd) }
+            .Connected { fd } => connected(mut a, move fd)
             .InProgress { fd } => .Opening(move fd)
         }
     } catch {
@@ -117,7 +119,7 @@ priv fn dial(mut a: tilebox.app.App) -> Link needs { std.sys.Net, std.sys.Dns } 
 }
 
 /// Moves bytes between the socket and the app without waiting.
-priv fn pump(mut a: tilebox.app.App, move l: Link) -> Link needs { std.sys.Net, std.sys.Dns, std.sys.Poll } {
+priv fn pump(mut a: tilebox.app.App, move l: Link) -> Link needs { std.sys.Net, std.sys.Dns, std.sys.Poll, TlsNative } {
     if a.hang_up {
         a.hang_up = false
         drop_link(move l)
@@ -129,10 +131,7 @@ priv fn pump(mut a: tilebox.app.App, move l: Link) -> Link needs { std.sys.Net, 
             let state = writable(fd)
             if state is .None { return .Opening(move fd) }
             let ok = try { std.sys.Net.connect_finish(fd)?; true } catch { std.sys.IoError { .. } => false }
-            if ok {
-                a.link_up()
-                return .Open(move fd)
-            }
+            if ok { return connected(mut a, move fd) }
             std.sys.Net.close_quiet(move fd)
             a.link_lost("${a.host} refused the connection. Check the port, and that the API service is on (IP > Services > api).")
             a.hang_up = false
@@ -149,7 +148,111 @@ priv fn pump(mut a: tilebox.app.App, move l: Link) -> Link needs { std.sys.Net, 
             }
             .Open(move fd)
         }
+        .Secure { fd, handle, wire, ready, retry } => {
+            let out = wire
+            let established = ready
+            let last = retry
+            let lost = secure_pump(mut a, fd, handle, mut out, mut established, mut last)
+            if lost || a.hang_up {
+                if !(a.phase is .SignedOut) {
+                    a.link_lost(if established { "The verified TLS connection was lost." } else { "TLS handshake or certificate verification failed. No credentials were sent. Check the CA and certificate address." })
+                }
+                a.hang_up = false
+                TlsNative.free(handle)
+                std.sys.Net.close_quiet(move fd)
+                return .Off
+            }
+            .Secure { fd: move fd, handle, wire: out, ready: established, retry: last }
+        }
     }
+}
+
+/// TLS setup is fail-closed. In particular, the login is not queued on TCP connect.
+priv fn connected(mut a: tilebox.app.App, move fd: std.os.Fd) -> Link needs { std.sys.Net, TlsNative } {
+    if !a.secure { a.link_up(); return .Open(move fd) }
+    let ip = try { let _ = std.sys.SocketAddr.parse_ip(a.host, 0)?; true } catch { std.Malformed { .. } => false }
+    if !ip {
+        for c in a.host.chars() {
+            if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46) {
+                a.link_lost("Enter a DNS name or IP address matching the TLS certificate.")
+                a.hang_up = false
+                std.sys.Net.close_quiet(move fd)
+                return .Off
+            }
+        }
+    }
+    let h = TlsNative.new(std.bytes.of_str(a.host), std.bytes.of_str(a.ca_path.trim()), if ip { 1 } else { 0 })
+    if h == 0 {
+        a.link_lost("TLS could not start. Install OpenSSL 3 and select a valid CA certificate PEM file.")
+        a.hang_up = false
+        std.sys.Net.close_quiet(move fd)
+        return .Off
+    }
+    .Secure { fd: move fd, handle: h, wire: std.bytes.Bytes.new(), ready: false, retry: 0 }
+}
+
+/// Drain encrypted output with bounded writes. A blocked socket must retain the bytes.
+priv fn flush_cipher(fd: std.os.Fd, handle: u64, mut wire: std.bytes.Bytes) -> bool needs { std.sys.Net, TlsNative } {
+    if wire.is_empty() {
+        let buf: Vec<u8> = Vec.filled(65_536, 0)
+        let n = TlsNative.take(handle, mut buf.items.slice_mut(0, 65_536))
+        if n < 0 { return true }
+        if n > 0 { wire.push_bytes(buf.view_of()[..n.to_u64()]) }
+    }
+    if wire.is_empty() { return false }
+    let n = try { std.sys.Net.send_from(fd, wire, 0)? } catch { e => { return !waiting(e) } }
+    if n > 0 {
+        let rest = wire.view_of()[n..].to_vec()
+        wire.clear()
+        wire.push_bytes(rest)
+    }
+    false
+}
+
+/// At most one TCP read and a bounded number of decrypted records per iteration. No socket
+/// bytes are ever delivered to RouterOS's decoder without the verified native TLS stream.
+priv fn secure_pump(mut a: tilebox.app.App, fd: std.os.Fd, handle: u64, mut wire: std.bytes.Bytes, mut ready: bool, mut retry: u64) -> bool needs { std.sys.Net, TlsNative } {
+    if flush_cipher(fd, handle, mut wire) { return true }
+    let got = std.bytes.Bytes.new()
+    let lost = false
+    let blocked = false
+    let n = try { std.sys.Net.recv_upto(fd, mut got, 65_536)? } catch { e => { blocked = waiting(e); lost = !blocked; 0 } }
+    if lost || (n == 0 && !blocked) { return true }
+    if n > 0 && TlsNative.feed(handle, got.view_of()) != n.to_i32() { return true }
+
+    if !ready {
+        let state = TlsNative.step(handle)
+        if state < 0 { return true }
+        if state == 1 {
+            ready = true
+            a.tls_verified = true
+            a.link_up()
+        }
+    }
+    if ready {
+        if wire.is_empty() && !a.client.tx.is_empty() {
+            let len = if retry != 0 { retry } else { std.num.min(a.client.tx.len(), 16_384) }
+            let sent = TlsNative.write(handle, a.client.tx.view_of()[..len])
+            if sent < 0 { return true }
+            if sent == 0 { retry = len }
+            else {
+                retry = 0
+                let rest = a.client.tx.view_of()[sent.to_u64()..].to_vec()
+                a.client.tx.clear()
+                a.client.tx.push_bytes(rest)
+            }
+        }
+        if retry != 0 { return flush_cipher(fd, handle, mut wire) }
+        let buf: Vec<u8> = Vec.filled(65_536, 0)
+        for _i in 0..16u64 {
+            let n = TlsNative.read(handle, mut buf.items.slice_mut(0, 65_536))
+            if n < 0 { return true }
+            if n == 0 { break }
+            a.received(buf.view_of()[..n.to_u64()])
+            if a.hang_up { return false }
+        }
+    }
+    flush_cipher(fd, handle, mut wire)
 }
 
 /// `.Some` once the connection attempt has ended, whether or not it worked.
@@ -273,8 +376,131 @@ priv fn scan(mut a: tilebox.app.App, move r: Radar) -> Radar needs { std.sys.Net
     }
 }
 
+/// Each tab owns a distinct native link. A tab swap never transfers a socket into another App.
+priv linear struct SessionLink {
+    id: u64
+    link: Link
+}
+
+priv fn tab_info(a: tilebox.app.App) -> tilebox.app.TabInfo {
+    let title = if a.phase is .Online { a.router_name() } else if a.host.is_empty() { "New router" } else { a.host.clone() }
+    tilebox.app.TabInfo { id: a.session_id, title, phase: a.phase }
+}
+
+/// Shared preferences only; no router state, pending request, credentials, or selection.
+priv fn sync_prefs(mut dest: tilebox.app.App, src: tilebox.app.App) {
+    dest.theme = src.theme
+    if dest.layouts != src.layouts { dest.layouts = src.layouts.clone() }
+    if dest.saved != src.saved { dest.saved = src.saved.clone() }
+    if dest.snapshot_serial != src.snapshot_serial {
+        dest.snapshots = src.snapshots.clone()
+        dest.snapshot_serial = src.snapshot_serial
+        dest.rebuild_diff()
+    }
+}
+
+priv fn collect_prefs(mut active: tilebox.app.App, mut other: tilebox.app.App) {
+    if other.settings_due {
+        active.theme = other.theme
+        active.layouts = other.layouts.clone()
+        active.snapshots = other.snapshots.clone()
+        active.snapshot_serial = other.snapshot_serial
+        active.rebuild_diff()
+        active.settings_due = true
+        other.settings_due = false
+    }
+    if other.save_due { active.saved = other.saved.clone(); active.save_due = true; other.save_due = false }
+}
+
+priv fn parked_at(parked: Vec<tilebox.app.App>, id: u64) -> Option<u64> {
+    for i in 0..parked.len() { if parked[i].session_id == id { return .Some(i) } }
+    .None
+}
+
+priv fn update_tabs(mut a: tilebox.app.App, parked: Vec<tilebox.app.App>) {
+    let tabs: Vec<tilebox.app.TabInfo> = [tab_info(a)]
+    for p in parked { tabs.push(tab_info(p)) }
+    tabs.sort_by { x, y => x.id.cmp(y.id) }
+    if a.tabs != tabs { a.tabs = tabs; a.repaint = true }
+}
+
+priv fn swap_tab(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, i: u64) {
+    let next = parked.remove(i) catch { NotFound => return }
+    sync_prefs(mut next, a)
+    next.w = a.w
+    next.h = a.h
+    next.now = a.now
+    next.near = a.near.clone()
+    next.near_problem = a.near_problem.clone()
+    next.settings_due = a.settings_due
+    next.save_due = a.save_due
+    next.repaint = true
+    a.settings_due = false
+    a.save_due = false
+    a.tab_request = .None
+    let previous = std.mem.replace(mut a, next)
+    parked.push(previous)
+}
+
+priv fn tab_action(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, mut links: Vec<SessionLink>, mut serial: u64) {
+    let .Some(request) = std.mem.replace(mut a.tab_request, .None) else { return }
+    match request {
+        .New => {
+            if parked.len() >= 4 { a.say("At most five router sessions can run at once.", .Warn); return }
+            serial += 1
+            let next = tilebox.app.App.start()
+            next.session_id = serial
+            parked.push(next)
+            links.push_linear(SessionLink { id: serial, link: .Off })
+            swap_tab(mut a, mut parked, parked.len() - 1)
+        }
+        .Switch(id) => {
+            if parked_at(parked, id) is .Some(i) { swap_tab(mut a, mut parked, i) }
+        }
+        .Close(id) => {
+            if id == a.session_id {
+                if !(a.phase is .SignedOut) { a.say("Disconnect this router before closing its tab.", .Warn); return }
+                if parked.is_empty() { return }
+                let prev = a.session_id
+                swap_tab(mut a, mut parked, 0)
+                if parked_at(parked, prev) is .Some(i) { let _ = try parked.remove(i) }
+            } else if parked_at(parked, id) is .Some(i) {
+                if !(parked[i].phase is .SignedOut) { a.say("Switch to that router and disconnect before closing it.", .Warn); return }
+                let _ = try parked.remove(i)
+            }
+        }
+    }
+    update_tabs(mut a, parked)
+    a.repaint = true
+}
+
+priv fn run_links(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, move links: Vec<SessionLink>) -> Vec<SessionLink> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, TlsNative } {
+    let next = Vec.new_linear<SessionLink>()
+    for item in move links {
+        let SessionLink { id, link } = move item
+        if id == a.session_id {
+            if a.demo is .Some(_) {
+                drop_link(move link)
+                a.pump_demo()
+                next.push_linear(SessionLink { id, link: .Off })
+            } else { next.push_linear(SessionLink { id, link: pump(mut a, move link) }) }
+        } else if parked_at(parked, id) is .Some(i) {
+            sync_prefs(mut parked[i], a)
+            parked[i].now = a.now
+            parked[i].update(.Tick)
+            if parked[i].demo is .Some(_) {
+                drop_link(move link)
+                parked[i].pump_demo()
+                next.push_linear(SessionLink { id, link: .Off })
+            } else { next.push_linear(SessionLink { id, link: pump(mut parked[i], move link) }) }
+            collect_prefs(mut a, mut parked[i])
+        } else { drop_link(move link) }
+    }
+    next
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, TlsNative } {
         let a = tilebox.app.App.start()
         let args = std.os.args()
         a.saved = load_saved()
@@ -284,13 +510,19 @@ pub fn main() -> u8 {
         }
         let r = ui.app.Runner.open<ui.app.Main, tilebox.app.Msg>()
         defer r.close()
-        let link: Link = .Off
+        let links = Vec.new_linear<SessionLink>()
+        links.push_linear(SessionLink { id: a.session_id, link: .Off })
+        let parked: Vec<tilebox.app.App> = []
+        let serial: u64 = a.session_id
+        update_tabs(mut a, parked)
         let radar: Radar = .Off
         a.now = std.sys.Clock.now() / 1_000_000
         let last_store: u64 = 0
         while r.next(mut a, shell, tilebox.app.draw, on) {
             a.now = std.sys.Clock.now() / 1_000_000
-            if a.demo is .Some(_) { a.pump_demo() } else { link = pump(mut a, move link) }
+            tab_action(mut a, mut parked, mut links, mut serial)
+            links = run_links(mut a, mut parked, move links)
+            update_tabs(mut a, parked)
             radar = scan(mut a, move radar)
             if a.repaint {
                 a.repaint = false
@@ -309,7 +541,39 @@ pub fn main() -> u8 {
         }
         if a.settings_due { store_settings(a.settings()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save BloodBox settings.") } }
         close_radar(move radar)
-        drop_link(move link)
+        for slot in move links {
+            let SessionLink { id: _, link } = move slot
+            drop_link(move link)
+        }
         0
+    }
+}
+
+test "session tabs retain independent credentials, workspaces and pending clients" {
+    let a = tilebox.app.App.start()
+    a.host = "first"
+    a.user = "first-user"
+    a.update(.Demo)
+    a.pump_demo()
+    let parked: Vec<tilebox.app.App> = []
+    let links = Vec.new_linear<SessionLink>()
+    let serial: u64 = 1
+    a.update(.NewSession)
+    tab_action(mut a, mut parked, mut links, mut serial)
+    assert a.session_id == 2 && parked.len() == 1
+    assert a.phase is .SignedOut
+    a.host = "second"
+    a.user = "second-user"
+    a.update(.SwitchSession(1))
+    tab_action(mut a, mut parked, mut links, mut serial)
+    assert a.session_id == 1 && a.host == "first" && a.user == "first-user"
+    assert a.phase is .Online
+    a.update(.SwitchSession(2))
+    tab_action(mut a, mut parked, mut links, mut serial)
+    assert a.host == "second" && a.user == "second-user"
+    // Only new .Off links were allocated. No sockets or native handles are used in this test.
+    for slot in move links {
+        let SessionLink { id: _, link } = move slot
+        provide { std.sys.Host, TlsNative } { drop_link(move link) }
     }
 }

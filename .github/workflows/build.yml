@@ -185,6 +185,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bloodbox-xdg"
           chmod 700 "$RUNNER_TEMP/bloodbox-xdg"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/bloodbox-xdg" >> "$GITHUB_ENV"
+      - name: Check verified TLS transport
+        run: python3 dev/tls_test.py
       - name: Check
         run: blood check
       - name: Test

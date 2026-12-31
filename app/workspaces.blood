@@ -23,24 +23,33 @@ pub struct SavedLayout {
     pub port: str = ""
     pub user: str = ""
     pub demo: bool = false
+    pub secure: bool = false
     pub active: u64 = 0
     pub spaces: Vec<SavedSpace> = []
 }
 
 priv fn App.layout_matches(a: App, l: SavedLayout) -> bool {
     if a.demo is .Some(_) { return l.demo }
-    !l.demo && l.host == a.host && l.port == a.port && l.user == a.user
+    !l.demo && l.host == a.host && l.port == a.port && l.user == a.user && l.secure == a.secure
 }
 
-/// Capture all four workspaces, not just the selected tab.
+pub const MAX_SPACES: u64 = 8
+
+pub fn valid_space_name(name: str) -> bool {
+    if name.trim() != name || name.is_empty() || name.len() > 40 { return false }
+    for c in name.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+/// Capture all workspaces, not just the selected tab.
 pub fn App.keep_layout(mut a: App) {
-    if !(a.phase is .Online) || a.spaces.len() != 4 { return }
+    if !(a.phase is .Online) || a.spaces.is_empty() || a.spaces.len() > MAX_SPACES { return }
     let demo = a.demo is .Some(_)
     let l = SavedLayout {
         host: if demo { "" } else { a.host.clone() }
         port: if demo { "" } else { a.port.clone() }
         user: if demo { "" } else { a.user.clone() }
-        demo, active: a.space
+        demo, secure: !demo && a.secure, active: a.space
     }
     for s in a.spaces {
         let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus }
@@ -71,20 +80,22 @@ priv fn valid_menu_path(path: str) -> bool {
 
 /// Validate every tree and pane reference before creating any live state.
 pub fn valid_layout(l: SavedLayout) -> bool {
-    if l.spaces.len() != 4 || l.active >= l.spaces.len() { return false }
+    if l.spaces.is_empty() || l.spaces.len() > MAX_SPACES || l.active >= l.spaces.len() { return false }
     let ids: Vec<u32> = []
-    let names: Vec<str> = ["Home", "Network", "Firewall", "Lab"]
+    let names: Vec<str> = []
     for k in 0..l.spaces.len() {
         let s = l.spaces[k]
-        if s.name != names[k] || s.panes.len() > tilebox.tile.MAX_TILES { return false }
+        if !valid_space_name(s.name) || names.contains(std.text.ascii_lower_str(s.name)) || s.panes.len() > tilebox.tile.MAX_TILES { return false }
+        names.push(std.text.ascii_lower_str(s.name))
         let .Some(tree) = tilebox.tile.Tree.restore(s.nodes) else { return false }
         let leaves = tree.panes()
         if leaves.len() != s.panes.len() { return false }
         if !(tree.has(s.focus) || (tree.is_empty() && s.focus == 0)) { return false }
         for p in s.panes {
             if p.id == 0 || p.id > 1_000_000 || ids.contains(p.id) || !leaves.contains(p.id) { return false }
-            if p.screen >= SHOWN && (p.screen != SHOWN || !valid_menu_path(p.path)) { return false }
-            if p.screen < SHOWN && !p.path.is_empty() { return false }
+            if p.screen == SHOWN {
+                if !valid_menu_path(p.path) { return false }
+            } else if !builtin_screen(p.screen) || !p.path.is_empty() { return false }
             ids.push(p.id)
         }
     }
@@ -104,7 +115,7 @@ pub fn App.restore_layout(mut a: App) -> bool {
     for s in l.spaces {
         let .Some(tree) = tilebox.tile.Tree.restore(s.nodes) else { return false }
         for p in s.panes {
-            let screen = if p.screen < SHOWN { p.screen } else { a.get_menu_screen(p.path) }
+            let screen = if p.screen == SHOWN { a.get_menu_screen(p.path) } else { p.screen }
             a.panes.push(Pane { id: p.id, screen })
             a.last_pane = std.num.max(a.last_pane, p.id)
         }
@@ -112,4 +123,39 @@ pub fn App.restore_layout(mut a: App) -> bool {
     }
     a.space = l.active
     true
+}
+
+priv fn App.name_ok(a: App, name: str, skip: Option<u64>) -> bool {
+    if !valid_space_name(name) { return false }
+    for i in 0..a.spaces.len() {
+        if skip is .Some(k) && k == i { continue }
+        if std.text.ascii_lower_str(a.spaces[i].name) == std.text.ascii_lower_str(name) { return false }
+    }
+    true
+}
+
+pub fn App.create_workspace(mut a: App) {
+    if !(a.phase is .Online) || a.spaces.len() >= MAX_SPACES { a.say("Workspace limit reached", .Warn); return }
+    let name = a.workspace_name.trim().clone()
+    if !a.name_ok(name, .None) { a.say("Choose a unique workspace name (1–40 bytes).", .Warn); return }
+    a.spaces.push(Workspace { name, tree: tilebox.tile.Tree.new() })
+    a.space = a.spaces.len() - 1
+    a.workspace_open = false
+}
+
+pub fn App.rename_workspace(mut a: App) {
+    if !(a.phase is .Online) || a.spaces.is_empty() { return }
+    let name = a.workspace_name.trim().clone()
+    if !a.name_ok(name, .Some(a.space)) { a.say("Choose a unique workspace name (1–40 bytes).", .Warn); return }
+    a.spaces[a.space].name = name
+    a.workspace_open = false
+}
+
+pub fn App.remove_workspace(mut a: App) {
+    if !(a.phase is .Online) || a.spaces.len() < 2 { a.say("Keep at least one workspace.", .Warn); return }
+    // Only empty workspaces can be removed; no invisible commands or unsaved panes are discarded.
+    if !a.spaces[a.space].tree.is_empty() { a.say("Close the panes in this workspace before removing it.", .Warn); return }
+    let _ = try a.spaces.remove(a.space)
+    a.space = std.num.min(a.space, a.spaces.len() - 1)
+    a.workspace_name = a.spaces[a.space].name.clone()
 }

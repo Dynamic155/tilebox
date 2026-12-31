@@ -112,4 +112,6 @@ pub fn theme_index(id: str) -> u64 {
 pub struct Settings {
     pub theme: str = "midnight"
     pub layouts: Vec<SavedLayout> = []
+    pub snapshots: Vec<ConfigSnapshot> = []
+    pub snapshot_serial: u64 = 0
 }

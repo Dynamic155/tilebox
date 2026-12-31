@@ -203,6 +203,7 @@ test "a failed sign-in returns to the form with a reason" {
     let a = App.start()
     a.host = "10.0.0.1"
     a.password.set("wrong")
+    a.update(.TlsMode(false))
     a.update(.Connect)
     assert a.dial
     a.link_up()
@@ -220,6 +221,7 @@ test "a failed sign-in returns to the form with a reason" {
 test "a router that never answers times out" {
     let a = App.start()
     a.host = "10.0.0.1"
+    a.update(.TlsMode(false))
     a.update(.Connect)
     a.now += 13_000
     a.update(.Tick)
@@ -231,6 +233,7 @@ test "saved routers never contain the password" {
     let a = App.start()
     a.host = "10.0.0.1"
     a.password.set("secret-value")
+    a.update(.TlsMode(false))
     a.update(.Connect)
     a.link_up()
     let sim = tilebox.ros.Sim.office()
@@ -260,7 +263,7 @@ test "the whole window draws and a click reaches the app" {
     let w = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
-    let tab = ui.key("root").child("top").child("space2")
+    let tab = ui.key("root").child("toolbar").child("top").child("space2")
     w.input_with(mut a, .Activate { id: tab }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
     assert a.space == 2
 }
@@ -500,6 +503,7 @@ test "demo layouts never replace a real router layout" {
     let b = App.start()
     b.apply(saved)
     b.update(.Host("192.0.2.1"))
+    b.update(.TlsMode(false))
     b.update(.Connect)
     b.link_up()
     let wire = std.bytes.Bytes.new()
@@ -553,6 +557,7 @@ test "a timed out write disconnects rather than silently retrying" {
 test "the TLS port is not mistaken for an encrypted connection" {
     let a = App.start()
     a.update(.Host("192.0.2.1"))
+    a.update(.TlsMode(false))
     a.update(.Port("8729"))
     a.update(.Connect)
     assert a.phase is .SignedOut
@@ -575,4 +580,140 @@ test "structured command reply secrets are hidden, case insensitive" {
     let output = a.panes[p].output
     assert output[output.len() - 2].text.contains("Private-Key=(hidden)")
     for l in output { assert !l.text.contains("never-show-this"); assert !l.text.contains("unlabelled-secret") }
+}
+
+test "named workspaces survive a settings round trip and reject duplicate names" {
+    let a = online()
+    a.update(.Workspaces)
+    a.update(.SpaceName("WAN monitoring"))
+    a.update(.SpaceAdd)
+    assert a.spaces.len() == 5
+    assert a.spaces[a.space].name == "WAN monitoring"
+    a.update(.Do(.Open(MONITOR)))
+    a.update(.SpaceName("Uplinks"))
+    a.update(.SpaceRename)
+    assert a.spaces[a.space].name == "Uplinks"
+    a.update(.SpaceName("HOME"))
+    a.update(.SpaceRename)
+    assert a.spaces[a.space].name == "Uplinks"
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(std.json.encode(a.settings()))?)
+    b.update(.Demo)
+    turns(mut b, 2)
+    assert b.spaces.len() == 5
+    assert b.spaces[b.space].name == "Uplinks"
+    assert b.panes[pane_index(b, MONITOR)].screen == MONITOR
+}
+
+priv fn pane_index(a: App, screen: u64) -> u64 {
+    for i in 0..a.panes.len() { if a.panes[i].screen == screen { return i } }
+    0
+}
+
+test "topology reads neighbor and bridge membership only when opened" {
+    let a = online()
+    assert !a.feeds[NEIGHBORS].loaded
+    a.update(.Do(.Open(TOPOLOGY)))
+    turns(mut a, 2)
+    assert a.feeds[NEIGHBORS].loaded
+    assert a.feeds[BRIDGE_PORTS].loaded
+    assert a.feeds[NEIGHBORS].rows[0].get("identity") == "core-switch"
+}
+
+test "interface selection links monitor and inspector without changing router state" {
+    let a = online()
+    let n = row_id(a, INTERFACES, 0)
+    a.update(.Pick(pane_of(a, INTERFACES), n.clone()))
+    assert a.monitor_name == a.feeds[INTERFACES].rows[0].get("name")
+    let .Some(d) = a.inspection else { assert false; return }
+    assert d.screen == INTERFACES && d.id == n
+    a.update(.Do(.Open(INSPECTION)))
+    a.update(.Do(.Open(MONITOR)))
+    settle(mut a)
+    let .Some(t) = a.traffic_of(a.monitor_name) else { assert false; return }
+    assert a.traffic[t].samples.len() == a.traffic[t].rx_past.len()
+}
+
+test "configuration captures fresh bounded data, retains snapshots, and reports actual changes" {
+    let a = online()
+    a.update(.CaptureConfig)
+    turns(mut a, 3)
+    a.now += 250
+    a.update(.Tick)
+    assert a.snapshots.len() == 1
+    assert !a.snapshot_busy
+    go(mut a, 1)
+    let p = pane_of(a, ADDRESSES)
+    a.update(.Add(p))
+    a.update(.FormValue(0, "10.88.0.1/24"))
+    a.update(.FormPick(1, "bridge"))
+    a.update(.FormSave)
+    turns(mut a, 3)
+    a.now += 2000
+    a.update(.CaptureConfig)
+    turns(mut a, 3)
+    a.now += 250
+    a.update(.Tick)
+    assert a.snapshots.len() == 2
+    assert !a.diff.is_empty()
+    let found = false
+    for change in a.diff { if change.kind is .Added && change.after == "10.88.0.1/24" { found = true } }
+    assert found
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(std.json.encode(a.settings()))?)
+    assert b.snapshots.len() == 2
+}
+
+test "TLS requires a CA and refuses login until verification" {
+    let a = App.start()
+    a.update(.Host("router.test"))
+    a.update(.Connect)
+    assert !a.dial
+    assert a.problem.contains("CA certificate")
+    a.update(.CaPath("root.pem"))
+    a.update(.Connect)
+    assert a.dial && a.client.tx.is_empty()
+    a.link_up()
+    assert a.phase is .SignedOut
+    assert a.client.tx.is_empty()
+    assert a.problem.contains("No login")
+}
+
+test "backup form requires a password and never requests unencrypted backup" {
+    let a = online()
+    a.update(.RunForm("/system/backup/save", ""))
+    a.update(.FormValue(0, "test"))
+    a.update(.FormSave)
+    assert a.sheet is .Some(_)
+    a.update(.FormValue(1, "test-backup-password"))
+    a.update(.FormSave)
+    let wire = std.text.from_utf8_lossy(a.client.tx.view_of())
+    assert wire.contains("=dont-encrypt=no")
+    assert wire.contains("=encryption=aes-sha256")
+    assert !std.json.encode(a.settings()).contains("test-backup-password")
+}
+
+test "operations panes and named workspace manager draw in the native scene" {
+    let a = online()
+    a.update(.SpaceName("Ops"))
+    a.update(.SpaceAdd)
+    for s in [TOPOLOGY, MONITOR, INSPECTION, BACKUPS] { a.update(.Do(.Open(s))) }
+    turns(mut a, 3)
+    settle(mut a)
+    let w = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    a.update(.Workspaces)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    assert a.workspace_open
+}
+
+test "configuration comparison distinguishes addition removal and change" {
+    let a = ConfigSnapshot { name: "Before", values: [ConfigValue { key: "removed", value: "a" }, ConfigValue { key: "change", value: "old" }] }
+    let b = ConfigSnapshot { name: "After", values: [ConfigValue { key: "added", value: "b" }, ConfigValue { key: "change", value: "new" }] }
+    let diff = compare_config(a, b)
+    assert diff.len() == 3
+    assert diff[0].kind is .Removed
+    assert diff[1].kind is .Changed
+    assert diff[2].kind is .Added
 }

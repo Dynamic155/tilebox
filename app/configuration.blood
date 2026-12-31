@@ -1,0 +1,166 @@
+/// Redacted, read-only snapshots of selected configuration tables. Not RouterOS restore images.
+namespace tilebox.app
+
+@derive(std.Json, Eq)
+pub struct ConfigValue { pub key: str, pub value: str }
+
+@derive(std.Json, Eq)
+pub struct ConfigSnapshot {
+    pub host: str = ""
+    pub port: str = ""
+    pub user: str = ""
+    pub demo: bool = false
+    pub secure: bool = false
+    pub name: str
+    pub values: Vec<ConfigValue> = []
+}
+
+@derive(Copy, Eq)
+pub enum ChangeKind { Added, Removed, Changed }
+
+pub struct ConfigChange {
+    pub key: str
+    pub kind: ChangeKind
+    pub before: str = ""
+    pub after: str = ""
+}
+
+pub fn config_feeds() -> Vec<u64> { [INTERFACES, ADDRESSES, ROUTES, DHCP, FILTER, NAT, LISTS] }
+
+/// Only known configuration attributes are captured. Never dump arbitrary returned attributes.
+priv fn config_keys(feed: u64) -> Vec<str> {
+    match feed {
+        2 => ["name", "type", "mtu", "l2mtu", "disabled", "comment"]
+        3 => ["address", "network", "interface", "disabled", "comment"]
+        4 => ["dst-address", "gateway", "distance", "routing-table", "scope", "target-scope", "check-gateway", "disabled", "comment"]
+        6 => ["name", "interface", "address-pool", "lease-time", "disabled", "comment"]
+        7 => ["chain", "action", "protocol", "src-address", "dst-address", "src-port", "dst-port", "in-interface", "out-interface", "in-interface-list", "out-interface-list", "src-address-list", "dst-address-list", "connection-state", "disabled", "log", "comment"]
+        8 => ["chain", "action", "protocol", "src-address", "dst-address", "src-port", "dst-port", "in-interface", "out-interface", "to-addresses", "to-ports", "disabled", "comment"]
+        9 => ["list", "address", "disabled", "comment"]
+        _ => []
+    }
+}
+
+pub fn valid_snapshots(snapshots: Vec<ConfigSnapshot>) -> Vec<ConfigSnapshot> {
+    let out: Vec<ConfigSnapshot> = []
+    for s in snapshots {
+        if out.len() >= 8 { break }
+        if s.name.len() > 80 || s.values.len() > 4000 || std.json.encode(s).len() > 220_000 { continue }
+        out.push(s.clone())
+    }
+    out
+}
+
+pub fn App.snapshot_matches(a: App, s: ConfigSnapshot) -> bool {
+    if a.demo is .Some(_) { return s.demo }
+    !s.demo && s.host == a.host && s.port == a.port && s.user == a.user && s.secure == a.secure
+}
+
+pub fn App.snapshot_indices(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.snapshots.len() { if a.snapshot_matches(a.snapshots[i]) { out.push(i) } }
+    out
+}
+
+pub fn compare_config(before: ConfigSnapshot, after: ConfigSnapshot) -> Vec<ConfigChange> {
+    let old: Map<str, str> = Map.new()
+    let newer: Map<str, str> = Map.new()
+    for v in before.values { old.insert(v.key.clone(), v.value.clone()) }
+    for v in after.values { newer.insert(v.key.clone(), v.value.clone()) }
+    let diff: Vec<ConfigChange> = []
+    for v in before.values {
+        if newer.lookup(v.key) is .Some(n) {
+            if n != v.value { diff.push(ConfigChange { key: v.key.clone(), kind: .Changed, before: v.value.clone(), after: n.clone() }) }
+        } else { diff.push(ConfigChange { key: v.key.clone(), kind: .Removed, before: v.value.clone() }) }
+    }
+    for v in after.values {
+        if !old.contains(v.key) { diff.push(ConfigChange { key: v.key.clone(), kind: .Added, after: v.value.clone() }) }
+    }
+    diff
+}
+
+pub fn App.rebuild_diff(mut a: App) {
+    let indexes = a.snapshot_indices()
+    if indexes.len() < 2 { a.diff = []; a.compare_name = ""; return }
+    let baseline = indexes[1]
+    for i in indexes {
+        if i != indexes[0] && a.snapshots[i].name == a.compare_name { baseline = i; break }
+    }
+    a.compare_name = a.snapshots[baseline].name.clone()
+    a.diff = compare_config(a.snapshots[baseline], a.snapshots[indexes[0]])
+}
+
+pub fn App.compare_snapshot(mut a: App, i: u64) {
+    let ids = a.snapshot_indices()
+    if ids.len() < 2 || i == ids[0] || !ids.contains(i) { return }
+    a.compare_name = a.snapshots[i].name.clone()
+    a.rebuild_diff()
+}
+
+pub fn App.capture_config(mut a: App) {
+    if !(a.phase is .Online) || a.snapshot_busy { return }
+    a.snapshot_started = a.now
+    a.snapshot_problem = ""
+    a.snapshot_busy = true
+    for feed in config_feeds() { a.invalidate_feed(feed) }
+    a.refresh()
+}
+
+pub fn App.finish_capture(mut a: App) {
+    if !a.snapshot_busy { return }
+    if a.now > a.snapshot_started + 45_000 {
+        a.snapshot_busy = false
+        a.snapshot_problem = "Some configuration tables did not finish. No partial snapshot was saved."
+        return
+    }
+    for feed in config_feeds() {
+        let f = a.feeds[feed]
+        if f.busy || f.stale || !f.loaded || f.read_at < a.snapshot_started || !f.problem.is_empty() { return }
+    }
+    let demo = a.demo is .Some(_)
+    let label = "Snapshot ${a.snapshot_serial + 1}"
+    let s = ConfigSnapshot {
+        host: if demo { "" } else { a.host.clone() }
+        port: if demo { "" } else { a.port.clone() }
+        user: if demo { "" } else { a.user.clone() }
+        demo, secure: !demo && a.secure, name: label
+    }
+    for feed in config_feeds() {
+        let path = a.screens[feed].path
+        let row_order: u64 = 0
+        for row in a.feeds[feed].rows {
+            if row.is_on("dynamic") { continue }
+            let id = row.get(".id")
+            if id.is_empty() { continue }
+            if feed == FILTER || feed == NAT {
+                s.values.push(ConfigValue { key: "$path $id / rule-order", value: "$row_order" })
+                row_order += 1
+            }
+            for k in config_keys(feed) {
+                if row.has(k) && !secret_key(k) {
+                    s.values.push(ConfigValue { key: "$path $id / $k", value: row.get(k) })
+                }
+            }
+            if s.values.len() > 4000 {
+                a.snapshot_busy = false
+                a.snapshot_problem = "Configuration exceeds the snapshot limit. No partial snapshot was saved."
+                return
+            }
+        }
+    }
+    if std.json.encode(s).len() > 220_000 {
+        a.snapshot_busy = false
+        a.snapshot_problem = "Configuration exceeds the snapshot size limit. No partial snapshot was saved."
+        return
+    }
+    a.snapshot_serial += 1
+    let next: Vec<ConfigSnapshot> = [s]
+    for old in a.snapshots { if next.len() < 8 { next.push(old.clone()) } }
+    a.snapshots = next
+    a.snapshot_busy = false
+    a.compare_name = ""
+    a.settings_due = true
+    a.snapshot_due = true
+    a.rebuild_diff()
+    a.say("Configuration snapshot saved", .Good)
+}

@@ -7,7 +7,7 @@ pub enum Phase { SignedOut, Connecting, Online }
 
 /// A router the user connected to before. Passwords are never kept.
 @derive(std.Json, Eq)
-pub struct Saved { pub name: str, pub host: str, pub port: str, pub user: str }
+pub struct Saved { pub name: str, pub host: str, pub port: str, pub user: str, pub secure: bool = false, pub ca_path: str = "" }
 
 @derive(Copy, Eq)
 pub enum Tone { Quiet, Good, Warn, Bad, Info }
@@ -82,9 +82,10 @@ pub struct Traffic {
     pub tx_bps: u64 = 0
     pub rx_past: Vec<u64> = []
     pub tx_past: Vec<u64> = []
+    pub samples: Vec<u64> = []
 }
 
-pub const PAST: u64 = 48
+pub const PAST: u64 = 900
 
 @derive(Copy, Eq)
 pub enum Purpose { Add, Edit, Settings, Run }
@@ -185,9 +186,22 @@ priv const EVERYTHING: u64 = 1_000_000
 
 pub enum Msg {
     Tick
+    NewSession
+    SwitchSession(u64)
+    CloseSession(u64)
+    Workspaces
+    SpaceName(str)
+    SpaceAdd
+    SpaceRename
+    SpaceRemove
+    MonitorInterface(str)
+    CaptureConfig
+    CompareSnapshot(u64)
     Resized(f32, f32)
     Host(str)
     Port(str)
+    TlsMode(bool)
+    CaPath(str)
     User(str)
     Password(ui.FieldChange)
     Connect
@@ -246,7 +260,27 @@ pub enum Msg {
     PaletteAt(u64)
 }
 
+@derive(Eq)
+pub struct TabInfo { pub id: u64, pub title: str, pub phase: Phase }
+pub enum TabRequest { New, Switch(u64), Close(u64) }
+
 pub struct App {
+    pub session_id: u64 = 1
+    pub tabs: Vec<TabInfo> = []
+    pub tab_request: Option<TabRequest> = .None
+    pub workspace_open: bool = false
+    pub workspace_name: str = ""
+    pub inspection: Option<Detail> = .None
+    pub monitor_name: str = ""
+    pub snapshots: Vec<ConfigSnapshot> = []
+    pub snapshot_serial: u64 = 0
+    pub snapshot_started: u64 = 0
+    pub snapshot_busy: bool = false
+    pub snapshot_problem: str = ""
+    pub snapshot_due: bool = false
+    pub diff: Vec<ConfigChange> = []
+    pub compare_name: str = ""
+
     pub screens: Vec<Screen> = tilebox.app.screens()
     pub phase: Phase = .SignedOut
     /// Index into `themes()`.
@@ -260,7 +294,10 @@ pub struct App {
     pub h: f32 = 860.0
 
     pub host: str = ""
-    pub port: str = "8728"
+    pub port: str = "8729"
+    pub secure: bool = true
+    pub ca_path: str = ""
+    pub tls_verified: bool = false
     pub user: str = "admin"
     pub password: ui.TextField = ui.TextField {}
     pub problem: str = ""
@@ -305,13 +342,14 @@ pub struct App {
 }
 
 pub const SIDEBAR: f32 = 188.0
-pub const TOPBAR: f32 = 48.0
+pub const SESSIONBAR: f32 = 34.0
+pub const TOPBAR: f32 = 82.0
 pub const GAP: f32 = 8.0
 pub const STATUSBAR: f32 = 28.0
 pub const ROW: f32 = 32.0
 
 pub fn App.start() -> App {
-    let a = App {}
+    let a = App { tabs: [TabInfo { id: 1, title: "New router", phase: .SignedOut }] }
     for _s in a.screens { a.feeds.push(Feed {}) }
     a
 }
@@ -408,12 +446,19 @@ pub fn App.say(mut a: App, text: str, tone: Tone) {
 
 priv fn App.reset_link(mut a: App) {
     a.client = tilebox.ros.Client.new()
+    a.tls_verified = false
     a.last_reply = 0
     a.pending.clear()
     a.traffic.clear()
     a.branches.clear()
     a.visit = .None
     a.detail = .None
+    a.inspection = .None
+    a.monitor_name = ""
+    a.snapshot_busy = false
+    a.snapshot_problem = ""
+    a.diff.clear()
+    a.compare_name = ""
     // Screens built for the last router go too: the next one may have other menus.
     a.screens = tilebox.app.screens()
     a.feeds.clear()
@@ -428,7 +473,13 @@ priv fn App.sign_in(mut a: App) {
 }
 
 /// The main loop calls this once the socket is connected.
-pub fn App.link_up(mut a: App) { a.sign_in() }
+pub fn App.link_up(mut a: App) {
+    if a.secure && !a.tls_verified && a.demo is .None {
+        a.link_lost("TLS was not verified. No login was sent.")
+        return
+    }
+    a.sign_in()
+}
 
 /// The connection failed or ended.
 pub fn App.link_lost(mut a: App, reason: str) {
@@ -445,6 +496,7 @@ pub fn App.link_lost(mut a: App, reason: str) {
     a.confirm = .None
     a.palette = .None
     a.drag = .None
+    a.workspace_open = false
     a.panes.clear()
     a.spaces.clear()
     a.reset_link()
@@ -568,6 +620,7 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                     a.password = ui.TextField {}
                     a.remember()
                     a.build_spaces()
+                    a.rebuild_diff()
                     a.read(IDENTITY)
                     a.refresh()
                 }
@@ -617,10 +670,10 @@ priv fn App.edit_sheet_problem(mut a: App, message: str) {
 
 priv fn App.remember(mut a: App) {
     if a.demo is .Some(_) { return }
-    let entry = Saved { name: a.host.clone(), host: a.host.clone(), port: a.port.clone(), user: a.user.clone() }
+    let entry = Saved { name: a.host.clone(), host: a.host.clone(), port: a.port.clone(), user: a.user.clone(), secure: a.secure, ca_path: a.ca_path.clone() }
     let kept: Vec<Saved> = [entry.clone()]
     for s in a.saved {
-        if s.host == entry.host && s.port == entry.port && s.user == entry.user {
+        if s.host == entry.host && s.port == entry.port && s.user == entry.user && s.secure == entry.secure {
             kept[0].name = s.name.clone()
         } else if kept.len() < 12 {
             kept.push(s.clone())
@@ -645,7 +698,7 @@ priv fn App.read(mut a: App, feed: u64) {
 }
 
 /// Reads every menu that is visible and due.
-priv fn App.refresh(mut a: App) {
+pub fn App.refresh(mut a: App) {
     let due: Vec<u64> = [IDENTITY, INTERFACES]
     for t in a.arrange().tiles {
         if a.pane_at(t.pane) is .Some(p) {
@@ -653,7 +706,11 @@ priv fn App.refresh(mut a: App) {
             if screen == MENUS { a.look("") }
             if a.screens[screen].found { a.look(a.screens[screen].path.clone()) }
             for f in feeds(screen) { if !due.contains(f) { due.push(f) } }
+            if screen == INSPECTION && a.inspection is .Some(d) && !due.contains(d.screen) { due.push(d.screen) }
         }
+    }
+    if a.snapshot_busy {
+        for f in config_feeds() { if !due.contains(f) { due.push(f) } }
     }
     for f in due {
         let feed = a.feeds[f].read_at
@@ -677,7 +734,7 @@ priv fn App.collect_row(mut a: App, feed: u64, tag: u64, rec: tilebox.ros.Record
     a.feeds[feed].incoming.push(rec.clone())
 }
 
-priv fn App.invalidate_feed(mut a: App, feed: u64) {
+pub fn App.invalidate_feed(mut a: App, feed: u64) {
     a.feeds[feed].stale = true
     if a.feeds[feed].busy { a.feeds[feed].read_again = true }
 }
@@ -709,13 +766,16 @@ priv fn App.finish_read(mut a: App, feed: u64) {
     a.feeds[feed].read_again = false
     a.feeds[feed].incoming_bytes = 0
     if a.screens[feed].found { a.shape(feed) }
-    if feed == INTERFACES {
-        a.measure()
-        if a.demo is .None { return }
-    }
-    if feed == IDENTITY && !a.saved.is_empty() && a.demo is .None {
+    if feed == INTERFACES { a.measure() }
+    if feed == IDENTITY && a.demo is .None {
         let name = a.router_name()
-        if a.saved[0].name != name { a.saved[0].name = name; a.save_due = true }
+        for i in 0..a.saved.len() {
+            let s = a.saved[i]
+            if s.host == a.host && s.port == a.port && s.user == a.user && s.secure == a.secure && s.name != name {
+                a.saved[i].name = name.clone()
+                a.save_due = true
+            }
+        }
     }
 }
 
@@ -731,23 +791,26 @@ priv fn App.measure(mut a: App) {
     let next: Vec<Traffic> = []
     for r in a.feeds[INTERFACES].rows {
         let name = r.get("name")
-        let rx = std.num.parse_u64(r.get("rx-byte")) ?? 0
-        let tx = std.num.parse_u64(r.get("tx-byte")) ?? 0
+        let rx = std.num.parse_u64(r.get("rx-byte")) catch { _ => continue }
+        let tx = std.num.parse_u64(r.get("tx-byte")) catch { _ => continue }
         let t = Traffic { name: name.clone(), rx, tx, at: now }
         for old in a.traffic {
             if old.name != name { continue }
             t.rx_past = old.rx_past.clone()
             t.tx_past = old.tx_past.clone()
+            t.samples = old.samples.clone()
             let span = now - std.num.min(old.at, now)
             // Counters go backwards when they are reset.
             if span > 0 && rx >= old.rx && tx >= old.tx {
-                t.rx_bps = (rx - old.rx) * 8000 / span
-                t.tx_bps = (tx - old.tx) * 8000 / span
+                t.rx_bps = counter_rate(rx - old.rx, span)
+                t.tx_bps = counter_rate(tx - old.tx, span)
                 t.rx_past.push(t.rx_bps)
                 t.tx_past.push(t.tx_bps)
+                t.samples.push(now)
                 if t.rx_past.len() > PAST {
                     let _ = try t.rx_past.remove(0)
                     let _ = try t.tx_past.remove(0)
+                    let _ = try t.samples.remove(0)
                 }
             }
         }
@@ -866,7 +929,7 @@ priv fn App.save_sheet(mut a: App) {
     let can_unset = s.purpose is .Edit && a.can(s.path, "unset")
     for i in 0..s.values.len() {
         let f = s.fields[i]
-        let value = s.values[i].trim().clone()
+        let value = if secret_key(f.key) { s.values[i].clone() } else { s.values[i].trim().clone() }
         if f.required && value.is_empty() {
             a.edit_sheet_problem("Fill in ${std.text.ascii_lower_str(f.label)} first.")
             return
@@ -882,6 +945,7 @@ priv fn App.save_sheet(mut a: App) {
         let all: Vec<str> = [s.path.clone()]
         if !s.id.is_empty() { all.push("=numbers=${s.id}") }
         for w in words { all.push(w.clone()) }
+        if s.path == "/system/backup/save" { all.push("=dont-encrypt=no"); all.push("=encryption=aes-sha256") }
         a.start_run(all)
         return
     }
@@ -1128,6 +1192,15 @@ priv fn App.stop_run(mut a: App, pane: u32) {
 
 /// Opens the form for a command. `id` is the entry it applies to, if any.
 priv fn App.open_run(mut a: App, path: str, id: str) {
+    if path == "/system/backup/save" {
+        if a.demo is .None && !a.tls_verified { a.say("Verified TLS is required to send a backup password.", .Warn); return }
+        a.sheet = .Some(Sheet {
+            purpose: .Run, title: "Save encrypted router backup", path: path.clone()
+            fields: [Field { key: "name", label: "Backup filename", required: true }, Field { key: "password", label: "Backup password", required: true }]
+            values: ["", ""], before: ["", ""]
+        })
+        return
+    }
     a.look(path)
     let done = if a.branch_at(path) is .Some(b) { a.branches[b].loaded } else { false }
     a.sheet = .Some(Sheet { purpose: .Run, title: tilebox.ros.title_of(path), path: path.clone(), id: id.clone(), loading: true })
@@ -1236,7 +1309,7 @@ pub struct Entry { pub label: str, pub icon: str, pub action: Action }
 /// The palette entries that match what was typed.
 pub fn App.entries(a: App) -> Vec<Entry> {
     let all: Vec<Entry> = []
-    for i in 1..SHOWN {
+    for i in visible_screens() {
         all.push(Entry { label: "Open ${a.screens[i].title}", icon: a.screens[i].icon.clone(), action: .Open(i) })
     }
     for i in 0..a.spaces.len() {
@@ -1251,7 +1324,7 @@ pub fn App.entries(a: App) -> Vec<Entry> {
     all.push(Entry { label: "Split below", icon: "below", action: .SplitBelow })
     all.push(Entry { label: "Zoom pane", icon: "zoom", action: .Zoom })
     all.push(Entry { label: "Even out panes", icon: "even", action: .Balance })
-    all.push(Entry { label: "Reset all four workspaces to defaults", icon: "space", action: .ResetLayouts })
+    all.push(Entry { label: "Reset workspaces to defaults", icon: "space", action: .ResetLayouts })
     all.push(Entry { label: "Close pane", icon: "xmark", action: .ClosePane })
     all.push(Entry { label: "Settings", icon: "settings", action: .Settings })
     let looks = themes()
@@ -1264,7 +1337,7 @@ pub fn App.entries(a: App) -> Vec<Entry> {
         let list = tilebox.ros.menus()
         for i in 0..list.len() {
             let known = false
-            for k in 1..SHOWN { if a.screens[k].path == list[i] { known = true } }
+            for k in visible_screens() { if a.screens[k].path == list[i] { known = true } }
             if !known { all.push(Entry { label: "Open ${tilebox.ros.title_of(list[i])}", icon: "list", action: .Menu(i) }) }
         }
     }
@@ -1336,12 +1409,14 @@ priv fn App.use_theme(mut a: App, i: u64) {
 }
 
 /// The settings to keep.
-pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), layouts: a.layouts.clone() } }
+pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), layouts: a.layouts.clone(), snapshots: a.snapshots.clone(), snapshot_serial: a.snapshot_serial } }
 
 /// Applies settings read from disk.
 pub fn App.apply(mut a: App, s: Settings) {
     a.theme = theme_index(s.theme)
     a.layouts.clear()
+    a.snapshots = valid_snapshots(s.snapshots)
+    a.snapshot_serial = std.num.min(s.snapshot_serial, 1_000_000_000)
     for l in s.layouts { if a.layouts.len() < 16 && valid_layout(l) { a.layouts.push(l.clone()) } }
 }
 
@@ -1351,7 +1426,7 @@ priv fn App.act(mut a: App, action: Action) {
     let cur = a.spaces[a.space].focus
     match action {
         .Open(s) => a.open_pane(s)
-        .Go(s) => { if s < a.spaces.len() { a.space = s; a.refresh() } }
+        .Go(s) => { if s < a.spaces.len() { a.space = s; a.workspace_name = a.spaces[s].name.clone(); a.refresh() } }
         .SplitRight => a.split(cur, .Right)
         .SplitBelow => a.split(cur, .Below)
         .ClosePane => a.close(cur)
@@ -1427,6 +1502,7 @@ priv fn App.tick(mut a: App) {
             next.advance(std.num.min(a.now - std.num.min(a.ticked, a.now), 1000))
             a.demo = .Some(next)
         }
+        a.finish_capture()
         a.refresh()
     }
     a.ticked = a.now
@@ -1440,22 +1516,44 @@ priv fn port_ok(text: str) -> bool {
 /// Applies one message.
 pub fn App.update(mut a: App, msg: Msg) {
     if a.sheet is .Some(s) && s.saving {
-        if !(msg is .Tick | .Resized(_, _) | .Do(.Disconnect)) { return }
+        if !(msg is .Tick | .Resized(_, _) | .Do(.Disconnect) | .NewSession | .SwitchSession(_) | .CloseSession(_)) { return }
     }
-    let remember = msg is .Do(_) | .Focus(_) | .Show(_, _) | .Close(_) | .Split(_, _) | .FocusSide(_) | .MoveSide(_) | .Grow(_, _) | .Ratio(_, _) | .DropPane(_, _, _) | .OpenMenu(_) | .FormSave | .PaletteRun | .PaletteAt(_)
+    let remember = msg is .SpaceAdd | .SpaceRename | .SpaceRemove | .Do(_) | .Focus(_) | .Show(_, _) | .Close(_) | .Split(_, _) | .FocusSide(_) | .MoveSide(_) | .Grow(_, _) | .Ratio(_, _) | .DropPane(_, _, _) | .OpenMenu(_) | .FormSave | .PaletteRun | .PaletteAt(_)
     match msg {
         .Tick => a.tick()
+        .NewSession => a.tab_request = .Some(.New)
+        .SwitchSession(i) => a.tab_request = .Some(.Switch(i))
+        .CloseSession(i) => a.tab_request = .Some(.Close(i))
+        .Workspaces => {
+            if a.phase is .Online { a.workspace_open = !a.workspace_open; a.workspace_name = a.spaces[a.space].name.clone() }
+        }
+        .SpaceName(n) => a.workspace_name = n.clone()
+        .SpaceAdd => a.create_workspace()
+        .SpaceRename => a.rename_workspace()
+        .SpaceRemove => a.remove_workspace()
+        .MonitorInterface(n) => a.monitor_name = n.clone()
+        .CaptureConfig => a.capture_config()
+        .CompareSnapshot(i) => a.compare_snapshot(i)
         .Resized(w, h) => { a.w = w; a.h = h }
-        .Host(t) => a.host = t.clone()
-        .Port(t) => a.port = t.clone()
-        .User(t) => a.user = t.clone()
-        .Password(c) => { let _ = a.password.apply_change(c) }
+        .Host(t) => { if a.phase is .SignedOut { a.host = t.clone() } }
+        .Port(t) => { if a.phase is .SignedOut { a.port = t.clone() } }
+        .TlsMode(secure) => {
+            if a.phase is .SignedOut && a.secure != secure {
+                a.secure = secure
+                a.port = if secure { "8729" } else { "8728" }
+                a.problem = ""
+            }
+        }
+        .CaPath(t) => { if a.phase is .SignedOut { a.ca_path = t.clone() } }
+        .User(t) => { if a.phase is .SignedOut { a.user = t.clone() } }
+        .Password(c) => { if a.phase is .SignedOut { let _ = a.password.apply_change(c) } }
         .Connect => {
             if !(a.phase is .SignedOut) { return }
             a.host = a.host.trim().clone()
             if a.host.is_empty() { a.problem = "Enter the router's address."; return }
             if !port_ok(a.port) { a.problem = "The port must be a number from 1 to 65535."; return }
-            if (std.num.parse_u64(a.port) ?? 0) == 8729 { a.problem = "API-SSL is not supported. Use the plain API only through a trusted management network or VPN."; return }
+            if !a.secure && (std.num.parse_u64(a.port) ?? 0) == 8729 { a.problem = "Port 8729 requires verified API-SSL. Plaintext login was blocked."; return }
+            if a.secure && a.ca_path.trim().is_empty() { a.problem = "Choose the trusted CA certificate PEM file before connecting."; return }
             a.reset_link()
             a.problem = ""
             a.phase = .Connecting
@@ -1476,14 +1574,17 @@ pub fn App.update(mut a: App, msg: Msg) {
         }
         .Cancel => { a.link_lost(""); a.problem = "" }
         .UseSaved(i) => {
-            if i < a.saved.len() {
+            if a.phase is .SignedOut && i < a.saved.len() {
                 a.host = a.saved[i].host.clone()
                 a.port = a.saved[i].port.clone()
                 a.user = a.saved[i].user.clone()
+                a.secure = a.saved[i].secure
+                a.ca_path = a.saved[i].ca_path.clone()
                 a.problem = ""
             }
         }
         .UseNear(mac) => {
+            if !(a.phase is .SignedOut) { return }
             for n in a.near {
                 if n.mac != mac { continue }
                 if n.address.is_empty() {
@@ -1491,9 +1592,17 @@ pub fn App.update(mut a: App, msg: Msg) {
                     return
                 }
                 a.host = n.address.clone()
-                a.port = "8728"
+                a.port = "8729"
+                a.secure = true
+                a.ca_path = ""
                 a.problem = ""
-                for s in a.saved { if s.host == a.host { a.port = s.port.clone(); a.user = s.user.clone() } }
+                for s in a.saved { if s.host == a.host {
+                    a.port = s.port.clone()
+                    a.user = s.user.clone()
+                    a.secure = s.secure
+                    a.ca_path = s.ca_path.clone()
+                    break
+                } }
             }
         }
         .Forget(i) => { let _ = try a.saved.remove(i); a.save_due = true }
@@ -1554,6 +1663,11 @@ pub fn App.update(mut a: App, msg: Msg) {
             if a.pane_at(id) is .Some(p) {
                 a.focus(id)
                 a.panes[p].selected = if a.panes[p].selected == row { "" } else { row.clone() }
+                let screen = a.panes[p].screen
+                if !row.is_empty() {
+                    a.inspection = .Some(Detail { screen, id: row.clone() })
+                    if screen == INTERFACES && a.row_by_id(screen, row) is .Some(i) { a.monitor_name = a.feeds[screen].rows[i].get("name") }
+                }
             }
         }
         .Scroll(id, dy) => {
@@ -1663,6 +1777,7 @@ pub fn App.update(mut a: App, msg: Msg) {
         .PickTheme(i) => a.use_theme(i)
         .Back => {
             if a.settings_open { a.settings_open = false; return }
+            if a.workspace_open { a.workspace_open = false; return }
             if a.palette is .Some(_) { a.palette = .None; return }
             if a.confirm is .Some(_) { a.confirm = .None; return }
             if a.sheet is .Some(_) { a.sheet = .None; return }
@@ -1708,4 +1823,11 @@ priv fn App.change_sheet(mut a: App, i: u64, text: str, picked: bool) {
         if picked { next.open = .None }
         a.sheet = .Some(next)
     }
+}
+
+/// Saturate impossible rates rather than trapping on an untrusted counter delta.
+pub fn counter_rate(bytes: u64, ms: u64) -> u64 {
+    if ms == 0 { return 0 }
+    if bytes > std.u64.MAX / 8000 { return std.u64.MAX / ms }
+    bytes * 8000 / ms
 }

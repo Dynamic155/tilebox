@@ -40,7 +40,7 @@ pub struct Field {
 }
 
 @derive(Copy, Eq)
-pub enum Body { Launcher, Overview, Table, Log, Command, Menus }
+pub enum Body { Launcher, Overview, Table, Log, Command, Menus, Topology, Monitor, Backups, Inspection }
 
 pub struct Screen {
     pub title: str
@@ -82,8 +82,18 @@ pub const MENUS: u64 = 12
 /// Menus that feed the overview and have no screen of their own.
 pub const IDENTITY: u64 = 13
 pub const RESOURCE: u64 = 14
-/// Screens from here on are not offered to the user.
+/// Legacy dynamic-menu sentinel used in saved layouts.
 pub const SHOWN: u64 = 13
+// Preserve 13/14 and the old dynamic-menu sentinel in saved layouts.
+pub const TOPOLOGY: u64 = 15
+pub const MONITOR: u64 = 16
+pub const BACKUPS: u64 = 17
+pub const INSPECTION: u64 = 18
+pub const NEIGHBORS: u64 = 19
+pub const BRIDGE_PORTS: u64 = 20
+
+pub fn visible_screens() -> Vec<u64> { [1, 2, 15, 16, 3, 4, 5, 6, 7, 8, 9, 17, 18, 10, 11, 12] }
+pub fn builtin_screen(n: u64) -> bool { n < SHOWN || (n >= TOPOLOGY && n <= INSPECTION) }
 
 priv fn note() -> Field { Field { key: "comment", label: "Comment", hint: "What is this for?" } }
 
@@ -251,6 +261,12 @@ pub fn screens() -> Vec<Screen> {
         Screen { title: "All menus", about: "Everything else this router can do", icon: "space", group: "Tools", body: .Menus }
         Screen { title: "Identity", about: "", icon: "log", path: "/system/identity", refresh_ms: 15_000 }
         Screen { title: "Resources", about: "", icon: "log", path: "/system/resource", refresh_ms: 2000 }
+        Screen { title: "Topology", about: "Discovered neighbors and bridge membership", icon: "route", group: "Router", body: .Topology }
+        Screen { title: "Traffic monitor", about: "Live rates and rolling interface history", icon: "chart.bar", group: "Router", body: .Monitor }
+        Screen { title: "Config snapshots", about: "Capture and compare redacted configuration", icon: "log", group: "Tools", body: .Backups }
+        Screen { title: "Inspector", about: "Follow the selected row in another pane", icon: "list", group: "Tools", body: .Inspection }
+        Screen { title: "Neighbors", about: "", icon: "route", path: "/ip/neighbor", refresh_ms: 5000 }
+        Screen { title: "Bridge ports", about: "", icon: "ports", path: "/interface/bridge/port", refresh_ms: 10000 }
     ]
 }
 
@@ -302,7 +318,9 @@ pub fn columns_for(rows: Vec<tilebox.ros.Record>) -> Vec<Column> {
 /// The menus that must be read while `screen` is visible.
 pub fn feeds(screen: u64) -> Vec<u64> {
     if screen == OVERVIEW { return [RESOURCE, INTERFACES, LOG] }
-    if screen == LAUNCHER || screen == COMMAND || screen == MENUS { return [] }
+    if screen == TOPOLOGY { return [INTERFACES, NEIGHBORS, BRIDGE_PORTS] }
+    if screen == MONITOR { return [INTERFACES] }
+    if screen == LAUNCHER || screen == COMMAND || screen == MENUS || screen == BACKUPS || screen == INSPECTION { return [] }
     [screen]
 }
 

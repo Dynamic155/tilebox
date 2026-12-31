@@ -1,16 +1,25 @@
 # BloodBox
 
-Formerly TileBox. See [the 0.2.0 changes](CHANGELOG.md).
+Formerly TileBox. See [the 0.3.0 changes](CHANGELOG.md).
 
 A desktop manager for MikroTik RouterOS devices with tiling panes, written in [Blood](https://github.com/anomalyco/blood).
 
 ![Overview, interfaces and log side by side (earlier TileBox design)](docs/home.png)
 
-BloodBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with the `api` service on.
+BloodBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer with either the `api-ssl` service configured with a certificate or the explicitly selected legacy `api` service.
 
 > **Early version.** It has only been tested against the simulated router in this repository, not against real hardware. Try it on a spare device or a CHR before using it on a network that matters.
 >
-> **The connection is not encrypted.** The API on port 8728 sends the password and everything else in the clear. Use it on a trusted network or through a VPN. The encrypted API (port 8729) is not supported and is rejected. Nonstandard ports do not make the connection encrypted.
+> **Verified TLS is the default (8729).** Select a trusted CA PEM and connect using a DNS name or IP address included in the router certificate SAN. Plain API (8728) remains an explicit option for trusted networks/VPNs only; it exposes the password and data. There is no automatic TLS downgrade.
+
+## Verified API-SSL
+
+1. Configure a RouterOS service certificate with a DNS/IP subject alternative name. Trust its issuing CA and export the CA public certificate as a PEM on the computer running BloodBox.
+2. Select **Verified TLS** (default 8729), enter the matching device name/IP and the PEM file's path.
+3. Install OpenSSL 3 from a trusted maintained distribution. On Linux the loader uses `libssl.so.3` and `libcrypto.so.3`; on macOS it uses the Homebrew openssl@3 installation; on Windows place the matching x64 `libssl-3-x64.dll` and `libcrypto-3-x64.dll` from an authorized OpenSSL 3 installation beside the executable. They are not bundled.
+4. Connect. The TLS 1.2+ handshake must verify the chain and the reference identity before the login is sent. Invalid certificates, missing OpenSSL or handshake errors fail closed. No trust-on-first-use or skip-verification option is present.
+
+No revocation/OCSP validation is implemented in this preview. Keep the OpenSSL distribution patched. See [OpenSSL 3 documentation](https://docs.openssl.org/3.0/man3/SSL_set1_host/) and [RouterOS backup documentation](https://help.mikrotik.com/docs/spaces/ROS/pages/40992852/Backup). Actual hardware and platform TLS integration still need testing.
 
 ## What it does
 
@@ -18,9 +27,15 @@ BloodBox talks to the official RouterOS API. It needs RouterOS 6.43 or newer wit
 - **Every menu.** The common screens are hand-made: overview, interfaces with live traffic, addresses, routes, DHCP, firewall, NAT, address lists and log. **All menus** opens the rest. On RouterOS 7, BloodBox asks the router what it can do and builds the tables and forms from the answer. RouterOS 6 gets a built-in list of common menus.
 - **Every command.** Ping, traceroute, torch, backup, reboot and the others get a form, and live output with a Stop button. You can also type commands.
 - **Editing:** add, edit, enable, disable, reorder and remove entries. Only the fields you change are sent. Removing always asks first, and Undo and Redo use the router's own history, which may include changes made by other clients.
-- **Tiling:** drag a pane by its title to an edge to dock it, or to the middle to swap. Drag the gaps to resize. Four workspaces keep separate layouts per router, restored across restart. Use the command palette to reset them.
+- **Tiling:** drag a pane by its title to an edge to dock it, or to the middle to swap. Drag the gaps to resize. Up to eight named workspaces keep separate layouts per router, restored across restart. Create, rename or remove empty workspaces from Workspaces. Use the command palette to reset them.
+- **Session tabs:** up to five independent online/demo/sign-in sessions. Ctrl/Cmd+N creates a tab; switching leaves other tabs connected. Disconnect before closing a tab.
+- **Topology:** observed interface adjacency from RouterOS neighbor discovery and bridge membership; not a complete multi-hop physical map.
+- **Traffic monitor:** follow an interface selected in a table or topology and retain up to 900 samples in memory per session, resetting on disconnect.
+- **Config snapshots:** locally retain up to eight redacted snapshots across routers, based on seven known configuration tables. Compare the newest snapshot with earlier ones; rule order changes are included. These are non-atomic, read-only audit copies, not full restore images. Configuration values such as comments and IP addresses may be sensitive.
+- **Native backups:** password-protected AES-SHA256 RouterOS backup files via the dedicated verified-TLS form. Files stay on the router, and must be retrieved using a secure file-transfer path.
+- **Linked inspector:** open the Inspector pane and select a table row to see its live fields without an overlay.
 - **Ctrl K** opens or runs anything by name.
-- **Connection status:** last reply age, pending requests, stale read warnings and an explicit unencrypted-transport indicator.
+- **Connection status:** last reply age, pending requests, stale read warnings and an explicit verified-TLS or unencrypted-transport indicator.
 - **Themes:** eight to choose from in Settings, dark and light, including a high contrast one.
 - **Recent routers** are remembered. Passwords are never saved to the settings file; recognised secret fields are visually masked.
 
@@ -75,7 +90,7 @@ Double-click an entry to edit it.
 
 ## Make a release
 
-Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.2.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
+Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.3.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
 
 ## Build
 

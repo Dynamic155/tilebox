@@ -1,3 +1,17 @@
+# BloodBox v0.3.0 — Operations preview
+
+- Independent live router tabs (maximum five), background polling, per-session credentials and selection state.
+- Up to eight uniquely named, persisted workspaces per router and transport.
+- Topology pane with observed neighbors and bridge membership, linked selection, interface traffic monitor and up to 900 in-memory samples.
+- Linked inspector follows selected table rows.
+- Redacted, bounded configuration snapshots (seven known config tables) and comparison of additions, removals, changed values and firewall/NAT order. Not a full restore image; snapshots are non-atomic and may contain network information and comments.
+- Dedicated password-protected router-native backup form; files remain on the router.
+- Verified API-SSL by default: OpenSSL 3 memory-BIO transport, CA PEM, SAN verification, TLS 1.2+, no plaintext downgrade. Runtime OpenSSL libraries are not bundled, no revocation/OCSP support; test on CHR or spare hardware first.
+- Kept the existing dependency lock, local settings path and internal tilebox module name.
+- Native tests and local positive/negative TLS tests added; Windows cross-build is experimental, real-hardware and native GUI smoke testing are still required.
+
+---
+
 # BloodBox 0.2.0 — foundations update
 
 Based on TileBox main commit `13d4e24bbf58bbe03a81cd1dcc63aa2861d5e16f`.

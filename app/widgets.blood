@@ -100,9 +100,10 @@ priv fn field_style(mut v: ui.View<Msg>, c: Colors, empty: bool) -> ui.StyleId {
 
 /// A line chart of received and sent traffic that share one scale.
 priv fn chart(mut v: ui.View<Msg>, c: Colors, key: str, size: ui.Size, t: Traffic, grid: bool) {
+    let range = if size.h > 160.0 { PAST } else { 48u64 }
     let peak: u64 = 1000
-    for x in t.rx_past { if x > peak { peak = x } }
-    for x in t.tx_past { if x > peak { peak = x } }
+    for x in t.rx_past.view_of()[t.rx_past.len() - std.num.min(t.rx_past.len(), range)..] { if x > peak { peak = x } }
+    for x in t.tx_past.view_of()[t.tx_past.len() - std.num.min(t.tx_past.len(), range)..] { if x > peak { peak = x } }
     let top = peak.to_f32() * 1.12
     v.canvas(key, size) { mut g, _t =>
         if grid {
@@ -117,11 +118,13 @@ priv fn chart(mut v: ui.View<Msg>, c: Colors, key: str, size: ui.Size, t: Traffi
             let color = if k == 0 { c.sent } else { c.accent }
             let n = past.len()
             if n < 2 { continue }
-            let step = size.w / (PAST - 1).to_f32()
-            let x0 = size.w - step * (n - 1).to_f32()
-            for i in 1..n {
-                let a = ui.canvas.Pt { x: x0 + step * (i - 1).to_f32(), y: size.h - size.h * past[i - 1].to_f32() / top }
-                let b = ui.canvas.Pt { x: x0 + step * i.to_f32(), y: size.h - size.h * past[i].to_f32() / top }
+            let count = std.num.min(n, range)
+            let start = n - count
+            let step = size.w / (range - 1).to_f32()
+            let x0 = size.w - step * (count - 1).to_f32()
+            for i in 1..count {
+                let a = ui.canvas.Pt { x: x0 + step * (i - 1).to_f32(), y: size.h - size.h * past[start + i - 1].to_f32() / top }
+                let b = ui.canvas.Pt { x: x0 + step * i.to_f32(), y: size.h - size.h * past[start + i].to_f32() / top }
                 g.line(a, b, ui.canvas.StrokeStyle { width: if grid { 2.0 } else { 1.5 }, ink: color })
             }
         }

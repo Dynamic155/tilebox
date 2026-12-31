@@ -1,0 +1,13 @@
+/// OpenSSL is loaded by the narrow native shim; no application data can be read or written
+/// through it until the certificate chain and reference identity have verified.
+namespace tilebox
+
+pub extern service TlsNative {
+    pub fn new(host: [u8], ca: [u8], ip: u32) -> u64 = "bb_tls_new"
+    pub fn free(h: u64) = "bb_tls_free"
+    pub fn step(h: u64) -> i32 = "bb_tls_step"
+    pub fn feed(h: u64, bytes: [u8]) -> i32 = "bb_tls_feed"
+    pub fn take(h: u64, mut bytes: [u8]) -> i32 = "bb_tls_take"
+    pub fn read(h: u64, mut bytes: [u8]) -> i32 = "bb_tls_read"
+    pub fn write(h: u64, bytes: [u8]) -> i32 = "bb_tls_write"
+}

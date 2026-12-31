@@ -104,10 +104,28 @@ pub fn scene(name: str) -> tilebox.app.App {
         a.update(.FormSave)
         run_demo(mut a, 9)
     }
+    if name == "operations" || name == "topology" || name == "monitor" || name == "backups" {
+        a.update(.SpaceName("Operations"))
+        a.update(.SpaceAdd)
+        if name == "operations" {
+            for sc in [tilebox.app.TOPOLOGY, tilebox.app.MONITOR, tilebox.app.INSPECTION] { a.update(.Do(.Open(sc))) }
+            a.update(.MonitorInterface("ether1"))
+        } else {
+            a.update(.Do(.Open(if name == "topology" { tilebox.app.TOPOLOGY } else if name == "monitor" { tilebox.app.MONITOR } else { tilebox.app.BACKUPS })))
+        }
+        if name == "backups" {
+            a.update(.CaptureConfig)
+            run_demo(mut a, 4)
+            a.update(.CaptureConfig)
+            run_demo(mut a, 4)
+        }
+        run_demo(mut a, 3)
+    }
     if name == "many" {
         for s in [tilebox.app.ROUTES, tilebox.app.LEASES, tilebox.app.FILTER] { a.update(.Do(.Open(s))) }
         run_demo(mut a, 3)
     }
+    a.tabs = [tilebox.app.TabInfo { id: 1, title: a.router_name(), phase: .Online }, tilebox.app.TabInfo { id: 2, title: "Branch router", phase: .SignedOut }]
     a
 }
 
