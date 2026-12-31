@@ -1,3 +1,15 @@
+# BloodBox v0.4.0 — Interface preview
+
+- Redesigned Operations interface by default: dedicated session strip, connected-router card, focused/open navigation states, dedicated workspace toolbar, and stronger pane hierarchy.
+- Table and log improvements: separate filter/action toolbar, row counts, tinted column headers and alternating row surfaces.
+- Router overview: responsive resource cards, framed traffic history and quick access to monitoring/alerts.
+- **Settings → Appearance → Interface → Classic** switches back to the previous shell and pane presentation without losing active router sessions, workspace trees or the selected theme. The choice persists across restarts and router tabs.
+- Added BloodBox, a near-black/crimson theme inspired by the Blood language site. All existing themes remain available, and theme choice is independent of interface mode.
+- Appearance changes are presentation-only; the v0.3.0 API/TLS and configuration limitations still apply.
+- Added native scene, appearance persistence, theme contrast and monitor shortcut regression tests.
+
+---
+
 # BloodBox v0.3.0 — Operations preview
 
 - Independent live router tabs (maximum five), background polling, per-session credentials and selection state.

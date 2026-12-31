@@ -195,6 +195,7 @@ pub enum Msg {
     SpaceRename
     SpaceRemove
     MonitorInterface(str)
+    OpenMonitor(str)
     CaptureConfig
     CompareSnapshot(u64)
     Resized(f32, f32)
@@ -249,6 +250,7 @@ pub enum Msg {
     FormSave
     OpenSettings
     PickTheme(u64)
+    PickInterface(bool)
     Back
     CommandText(u32, str)
     CommandRun(u32)
@@ -285,6 +287,7 @@ pub struct App {
     pub phase: Phase = .SignedOut
     /// Index into `themes()`.
     pub theme: u64 = 0
+    pub classic_ui: bool = false
     pub settings_open: bool = false
     /// Set when the settings must be written to disk.
     pub settings_due: bool = false
@@ -347,6 +350,15 @@ pub const TOPBAR: f32 = 82.0
 pub const GAP: f32 = 8.0
 pub const STATUSBAR: f32 = 28.0
 pub const ROW: f32 = 32.0
+pub const MODERN_SIDEBAR: f32 = 218.0
+pub const MODERN_SESSIONBAR: f32 = 44.0
+pub const MODERN_TOPBAR: f32 = 100.0
+pub const MODERN_STATUSBAR: f32 = 30.0
+pub const MODERN_GAP: f32 = 10.0
+pub const MODERN_INSET: f32 = 12.0
+
+pub fn App.session_height(a: App) -> f32 { if a.classic_ui { SESSIONBAR } else { MODERN_SESSIONBAR } }
+pub fn App.status_height(a: App) -> f32 { if a.classic_ui { STATUSBAR } else { MODERN_STATUSBAR } }
 
 pub fn App.start() -> App {
     let a = App { tabs: [TabInfo { id: 1, title: "New router", phase: .SignedOut }] }
@@ -367,9 +379,12 @@ pub fn App.pending_count(a: App) -> u64 { a.pending.len() }
 
 /// The window area that holds panes.
 pub fn App.desk(a: App) -> tilebox.tile.Area {
-    let w = a.w - SIDEBAR - GAP
-    let h = a.h - TOPBAR - GAP - STATUSBAR
-    tilebox.tile.Area { x: SIDEBAR, y: TOPBAR, w: if w > 100.0 { w } else { 100.0 }, h: if h > 100.0 { h } else { 100.0 } }
+    let x = if a.classic_ui { SIDEBAR } else { MODERN_SIDEBAR + MODERN_INSET }
+    let y = if a.classic_ui { TOPBAR } else { MODERN_TOPBAR }
+    let margin = if a.classic_ui { GAP } else { MODERN_INSET }
+    let w = a.w - x - margin
+    let h = a.h - y - margin - a.status_height()
+    tilebox.tile.Area { x, y, w: std.num.max(w, 100.0), h: std.num.max(h, 100.0) }
 }
 
 /// Where the panes of the current workspace are. A zoomed pane covers the others.
@@ -379,7 +394,7 @@ pub fn App.arrange(a: App) -> tilebox.tile.Layout {
     if s.zoom && s.tree.has(s.focus) {
         return tilebox.tile.Layout { tiles: [tilebox.tile.Tile { pane: s.focus, area: a.desk() }] }
     }
-    s.tree.layout(a.desk(), GAP)
+    s.tree.layout(a.desk(), if a.classic_ui { GAP } else { MODERN_GAP })
 }
 
 pub fn App.pane_at(a: App, id: u32) -> Option<u64> {
@@ -1409,11 +1424,12 @@ priv fn App.use_theme(mut a: App, i: u64) {
 }
 
 /// The settings to keep.
-pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), layouts: a.layouts.clone(), snapshots: a.snapshots.clone(), snapshot_serial: a.snapshot_serial } }
+pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), classic_ui: a.classic_ui, layouts: a.layouts.clone(), snapshots: a.snapshots.clone(), snapshot_serial: a.snapshot_serial } }
 
 /// Applies settings read from disk.
 pub fn App.apply(mut a: App, s: Settings) {
     a.theme = theme_index(s.theme)
+    a.classic_ui = s.classic_ui
     a.layouts.clear()
     a.snapshots = valid_snapshots(s.snapshots)
     a.snapshot_serial = std.num.min(s.snapshot_serial, 1_000_000_000)
@@ -1532,6 +1548,9 @@ pub fn App.update(mut a: App, msg: Msg) {
         .SpaceRename => a.rename_workspace()
         .SpaceRemove => a.remove_workspace()
         .MonitorInterface(n) => a.monitor_name = n.clone()
+        .OpenMonitor(n) => {
+            if a.phase is .Online { a.monitor_name = n.clone(); a.open_pane(MONITOR); a.keep_layout() }
+        }
         .CaptureConfig => a.capture_config()
         .CompareSnapshot(i) => a.compare_snapshot(i)
         .Resized(w, h) => { a.w = w; a.h = h }
@@ -1775,6 +1794,13 @@ pub fn App.update(mut a: App, msg: Msg) {
         .FormSave => a.save_sheet()
         .OpenSettings => a.settings_open = true
         .PickTheme(i) => a.use_theme(i)
+        .PickInterface(classic) => {
+            if a.classic_ui != classic {
+                a.classic_ui = classic
+                a.drag = .None
+                a.settings_due = true
+            }
+        }
         .Back => {
             if a.settings_open { a.settings_open = false; return }
             if a.workspace_open { a.workspace_open = false; return }

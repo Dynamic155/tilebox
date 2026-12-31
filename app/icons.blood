@@ -4,6 +4,7 @@ namespace tilebox.app
 /// Strokes of an icon. Each group of four digits (base 17, `0` to `g`) is a line `x1 y1 x2 y2`.
 priv fn strokes(name: str) -> str {
     match name {
+        "search" => "3855 5595 95b8 b8ba ba9c 9c5c 5c38 abde"
         "plus" => "838d 38d8"
         "xmark" => "44cc c44c"
         "chart.bar" => "4d49 8d84 cdc7"

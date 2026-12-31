@@ -60,3 +60,24 @@ test "settings open before and after signing in, and escape closes them" {
     a.update(.PaletteRun)
     assert a.theme == theme_index("dusk")
 }
+
+test "classic interface and BloodBox theme are independently persistent" {
+    let a = App.start()
+    assert !a.classic_ui
+    let bloodbox = theme_index("bloodbox")
+    assert bloodbox > 0
+    a.update(.PickTheme(bloodbox))
+    a.update(.PickInterface(true))
+    assert a.settings_due
+    assert a.classic_ui
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(std.json.encode(a.settings()))?)
+    assert b.classic_ui
+    assert b.theme == bloodbox
+    b.update(.PickInterface(false))
+    assert !b.classic_ui
+    assert b.theme == bloodbox
+    b.apply(std.json.decode<Settings>("{\"theme\":\"graphite\"}")?)
+    assert !b.classic_ui
+    assert b.theme == theme_index("graphite")
+}

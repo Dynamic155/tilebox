@@ -263,9 +263,15 @@ test "the whole window draws and a click reaches the app" {
     let w = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
-    let tab = ui.key("root").child("toolbar").child("top").child("space2")
+    let tab = ui.key("root").child("workbar").child("tools").child("workspace2")
     w.input_with(mut a, .Activate { id: tab }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
     assert a.space == 2
+    a.update(.PickInterface(true))
+    let old = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
+    let _ = old.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    let classic = ui.key("root").child("toolbar").child("top").child("space1")
+    old.input_with(mut a, .Activate { id: classic }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
+    assert a.space == 1
 }
 
 test "sizes and rates read naturally" {
@@ -716,4 +722,74 @@ test "configuration comparison distinguishes addition removal and change" {
     assert diff[0].kind is .Removed
     assert diff[1].kind is .Changed
     assert diff[2].kind is .Added
+}
+
+test "switching shells preserves the active router and tile tree" {
+    let a = online()
+    let before = a.spaces[a.space].tree.panes().clone()
+    let session = a.session_id
+    let name = a.router_name()
+    let focus = a.spaces[a.space].focus
+    let modern = a.desk()
+    a.update(.PickInterface(true))
+    assert a.phase is .Online
+    assert a.router_name() == name
+    assert a.session_id == session
+    assert a.spaces[a.space].focus == focus
+    assert a.spaces[a.space].tree.panes() == before
+    assert a.desk().x == SIDEBAR
+    assert a.desk().y == TOPBAR
+    a.update(.PickInterface(false))
+    assert a.desk().x == modern.x
+    assert a.desk().y == modern.y
+    assert a.spaces[a.space].tree.panes() == before
+}
+
+test "both interfaces draw with the BloodBox theme at default and minimum window sizes" {
+    let a = online()
+    turns(mut a, 4)
+    settle(mut a)
+    a.update(.PickTheme(theme_index("bloodbox")))
+    a.tabs = [
+        TabInfo { id: 1, title: "office-gateway", phase: .Online }, TabInfo { id: 2, title: "branch-router", phase: .SignedOut }
+        TabInfo { id: 3, title: "remote-router", phase: .Online }, TabInfo { id: 4, title: "lab-router", phase: .Connecting }
+        TabInfo { id: 5, title: "spare", phase: .SignedOut }
+    ]
+    for classic in [false, true] {
+        a.update(.PickInterface(classic))
+        let sizes: [(f32, f32); 2] = [(1360.0, 860.0), (900.0, 600.0)]
+        for size in sizes {
+            a.update(.Resized(size.0, size.1))
+            let w = ui.Scene.open<Msg>(4096, size.0, size.1)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+            a.update(.OpenSettings)
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+            assert a.settings_open
+            assert a.desk().x + a.desk().w <= a.w
+            assert a.desk().y + a.desk().h <= a.h
+            a.update(.Back)
+        }
+    }
+}
+
+test "overview monitor shortcut selects the interface and opens its pane" {
+    let a = online()
+    a.update(.OpenMonitor("ether1"))
+    assert a.monitor_name == "ether1"
+    let .Some(p) = a.pane_at(a.spaces[a.space].focus) else { assert false; return }
+    assert a.panes[p].screen == MONITOR
+}
+
+test "appearance control switches shells through the rendered settings UI" {
+    let a = online()
+    a.update(.OpenSettings)
+    let w = ui.Scene.open<Msg>(4096, 1360.0, 860.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    let classic = ui.key("root").child("settings").child("at").child("card").child("theme").child("modes").child("classic")
+    w.input_with(mut a, .Activate { id: classic }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
+    assert a.classic_ui
+    assert a.settings_due
+    assert a.settings_open
 }

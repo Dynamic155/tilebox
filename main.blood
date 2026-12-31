@@ -390,6 +390,7 @@ priv fn tab_info(a: tilebox.app.App) -> tilebox.app.TabInfo {
 /// Shared preferences only; no router state, pending request, credentials, or selection.
 priv fn sync_prefs(mut dest: tilebox.app.App, src: tilebox.app.App) {
     dest.theme = src.theme
+    dest.classic_ui = src.classic_ui
     if dest.layouts != src.layouts { dest.layouts = src.layouts.clone() }
     if dest.saved != src.saved { dest.saved = src.saved.clone() }
     if dest.snapshot_serial != src.snapshot_serial {
@@ -402,6 +403,7 @@ priv fn sync_prefs(mut dest: tilebox.app.App, src: tilebox.app.App) {
 priv fn collect_prefs(mut active: tilebox.app.App, mut other: tilebox.app.App) {
     if other.settings_due {
         active.theme = other.theme
+        active.classic_ui = other.classic_ui
         active.layouts = other.layouts.clone()
         active.snapshots = other.snapshots.clone()
         active.snapshot_serial = other.snapshot_serial

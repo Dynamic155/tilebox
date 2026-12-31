@@ -21,6 +21,8 @@ priv fn first_id(a: tilebox.app.App, screen: u64, at: u64) -> str { a.feeds[scre
 /// The app in the state `scene` names.
 pub fn scene(name: str) -> tilebox.app.App {
     let a = tilebox.app.App.start()
+    if name.ends_with("-classic") { a.classic_ui = true }
+    for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
     if name == "settings-start" { a.update(.OpenSettings); return a }
     if name == "signin" || name == "signin-new" {
         a.host = "192.168.88.1"
@@ -37,13 +39,12 @@ pub fn scene(name: str) -> tilebox.app.App {
                 tilebox.app.Saved { name: "branch-cpt", host: "10.50.0.1", port: "8728", user: "netops" }
                 tilebox.app.Saved { name: "home-hap-ax3", host: "192.168.88.1", port: "8728", user: "admin" }
             ]
-            a.password.set("hunter2!")
+            // Screenshot scenes use an empty password field; do not put credentials in fixtures.
         } else {
             a.problem = "192.168.88.1 did not answer. Check the address, and that the API service is on (IP > Services > api)."
         }
         return a
     }
-    for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
     a.update(.Demo)
     a.pump_demo()
     run_demo(mut a, 50)

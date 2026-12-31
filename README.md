@@ -1,6 +1,6 @@
 # BloodBox
 
-Formerly TileBox. See [the 0.3.0 changes](CHANGELOG.md).
+Formerly TileBox. See [the 0.4.0 interface preview](CHANGELOG.md).
 
 A desktop manager for MikroTik RouterOS devices with tiling panes, written in [Blood](https://github.com/anomalyco/blood).
 
@@ -36,7 +36,8 @@ No revocation/OCSP validation is implemented in this preview. Keep the OpenSSL d
 - **Linked inspector:** open the Inspector pane and select a table row to see its live fields without an overlay.
 - **Ctrl K** opens or runs anything by name.
 - **Connection status:** last reply age, pending requests, stale read warnings and an explicit verified-TLS or unencrypted-transport indicator.
-- **Themes:** eight to choose from in Settings, dark and light, including a high contrast one.
+- **Appearance:** Operations is the redesigned default shell. In Settings → Appearance → Interface, select Classic for the previous shell and pane chrome. Switching preserves router sessions, pane trees, theme, and selections.
+- **Themes:** nine to choose from in Settings, including the crimson-and-black BloodBox theme inspired by [blood-lang.org](https://blood-lang.org/), the existing dark/light themes, and a high-contrast option.
 - **Recent routers** are remembered. Passwords are never saved to the settings file; recognised secret fields are visually masked.
 
 ![Nearby routers on the sign-in screen](docs/signin.png)
@@ -90,7 +91,7 @@ Double-click an entry to edit it.
 
 ## Make a release
 
-Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.3.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
+Commit the changes to the repository, then create a version tag matching `package.blood` (for this version, `v0.4.0`) and push it. Alternatively, include `[publish-release]` in the release commit message when pushing to `main`; the workflow creates the version tag. The **Build and release** workflow compiles, tests and smoke-tests all three platforms, then creates a GitHub prerelease with checksums. It does not publish if any build fails. Windows and macOS builds are not signed by a trusted publisher; the macOS bundle is ad-hoc signed only.
 
 ## Build
 

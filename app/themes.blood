@@ -97,6 +97,16 @@ pub fn themes() -> Vec<Theme> {
                 good: rgb(0x376A2C), warn: rgb(0x835500), bad: rgb(0xAC2E28), sent: rgb(0x6547AC)
             }
         }
+        // Blood's site uses a charcoal near-black surface, warm white type, and #ff4258 red.
+        // Lift the text colors to console contrast and keep error/status colors distinct.
+        Theme {
+            id: "bloodbox", name: "BloodBox", about: "Crimson on near-black", light: false
+            colors: Colors {
+                desk: rgb(0x09090B), pane: rgb(0x121113), raised: rgb(0x1D191B), line: rgb(0x362B30)
+                text: rgb(0xF2EDEC), muted: rgb(0xA99B9D), faint: rgb(0x91878A), accent: rgb(0xFF4258), on_accent: rgb(0x09090B)
+                good: rgb(0x63D99B), warn: rgb(0xF2BC6B), bad: rgb(0xFF8792), sent: rgb(0xBDB5EC)
+            }
+        }
     ]
 }
 
@@ -111,6 +121,8 @@ pub fn theme_index(id: str) -> u64 {
 @derive(std.Json, Eq)
 pub struct Settings {
     pub theme: str = "midnight"
+    /// False is the redesigned shell. Old files default to the new shell.
+    pub classic_ui: bool = false
     pub layouts: Vec<SavedLayout> = []
     pub snapshots: Vec<ConfigSnapshot> = []
     pub snapshot_serial: u64 = 0
