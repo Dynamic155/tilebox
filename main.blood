@@ -599,6 +599,7 @@ pub fn main() -> u8 {
         let wall_read: u64 = 0
         let marked: Vec<(f32, f32, f32, f32)> = []
         let title_tries: u64 = 0
+        let loops: u64 = 0
         let startup_revealed = false
         let startup_failed = false
         while r.next(mut a, shell, tilebox.app.draw, on) {
@@ -625,6 +626,8 @@ pub fn main() -> u8 {
                 }
             }
             a.now = std.sys.Clock.now() / 1_000_000
+            loops += 1
+            if loops == 1 || loops == 20 { std.sys.Fs.write_atomic("loop-debug.txt", std.bytes.of_str("loops $loops revealed $startup_revealed")) catch { std.sys.IoError { .. } => {} } }
             // Read again now and then, for when the clock or the time zone changes.
             if a.now >= wall_read + 30_000 { wall_read = a.now; a.wall = wall_offset() }
             for i in 0..parked.len() { parked[i].wall = a.wall }
@@ -636,7 +639,7 @@ pub fn main() -> u8 {
                 let spots = a.title_spots()
                 if spots != marked {
                     let done = mark_title(a, r.window_handle(ui.app.MAIN))
-                    std.sys.Stdio.eprintln("title $done, ${spots.len()} spots, first ${spots[0].0} ${spots[0].2}")
+                    std.sys.Fs.write_atomic("title-debug.txt", std.bytes.of_str("loop $loops result $done spots ${spots.len()} handle ${r.window_handle(ui.app.MAIN)} first ${spots[0].0} ${spots[0].2}")) catch { std.sys.IoError { .. } => {} }
                     // Tried again on the next turn when the window is not ready yet.
                     if done == 1 { marked = spots }
                     else {
