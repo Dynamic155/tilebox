@@ -15,6 +15,7 @@ pub struct Sim {
     pub tables: Vec<Table> = []
     pub revision: u64 = 0
     pub traffic_factor: u64 = 1
+    pub bgp_sessions: u64 = 0
     pub user: str = "admin"
     pub password: str = ""
     priv next_id: u64 = 1
@@ -202,6 +203,7 @@ pub fn Sim.preset(id: str) -> Sim {
     let s = Sim.office()
     if id == "office" { return s }
     if id == "isp" {
+        s.bgp_sessions = 2
         if s.table("/system/identity") is .Some(t) { s.tables[t].rows[0].put("name", "isp-edge") }
         if s.table("/system/resource") is .Some(t) {
             s.tables[t].rows[0].put("board-name", "CHR (simulated)")
@@ -337,6 +339,9 @@ priv fn Sim.special(mut s: Sim, cmd: str, args: Record, tag: str, mut out: std.b
                 }
                 .Err(_) => trap(mut out, tag, if cmd == "/undo" { "nothing to undo" } else { "nothing to redo" })
             }
+        }
+        "/routing/bgp/session/print" => {
+            push_sentence(mut out, ["!done", "=ret=${s.bgp_sessions}", tag.clone()])
         }
         // Not a table, because saved labs list every table a router has.
         "/system/routerboard/print" => {
@@ -499,6 +504,10 @@ priv fn Sim.answer(mut s: Sim, words: Vec<str>, mut out: std.bytes.Bytes) {
         s.future.clear()
     }
     let problem = match verb {
+        "print" | "getall" if args.has("count-only") => {
+            push_sentence(mut out, ["!done", "=ret=${s.tables[t].rows.len()}", tag])
+            return
+        }
         "print" | "getall" => { s.print(t, tests, tag, mut out); return }
         "add" => {
             let bad = s.check(path, args, "")

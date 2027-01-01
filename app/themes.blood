@@ -130,4 +130,8 @@ pub struct Settings {
     pub layouts: Vec<SavedLayout> = []
     pub snapshots: Vec<ConfigSnapshot> = []
     pub snapshot_serial: u64 = 0
+    /// Whether to learn which screens are used most.
+    pub learn: bool = true
+    pub profiles: Vec<RoleProfile> = []
+    pub router_roles: Vec<RouterRole> = []
 }

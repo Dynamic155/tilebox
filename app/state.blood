@@ -158,7 +158,7 @@ pub struct Confirm { pub screen: u64, pub id: str, pub label: str }
 
 pub struct Toast { pub text: str, pub tone: Tone, pub until: u64 }
 
-pub struct Workspace { pub name: str, pub tree: tilebox.tile.Tree, pub focus: u32 = 0, pub zoom: bool = false }
+pub struct Workspace { pub name: str, pub tree: tilebox.tile.Tree, pub focus: u32 = 0, pub zoom: bool = false, pub profile: bool = false }
 
 @derive(Copy)
 pub struct Drag { pub pane: u32, pub x: f32, pub y: f32 }
@@ -170,6 +170,8 @@ priv enum Ask {
     Command(u32)
     Look(str)
     Hint(u64)
+    /// Counts the entries of one of `PROBES`.
+    Probe(u64)
     Cancel
 }
 
@@ -187,6 +189,7 @@ pub enum Action {
     Balance
     ResetLayouts
     Workspaces
+    Profile
     Settings
     UseTheme(u64)
     Undo
@@ -318,6 +321,12 @@ pub enum Msg {
     FindIn(u32)
     Uplink(str)
     OpenSettings
+    OpenProfile
+    AcceptProfile
+    DismissProfile
+    PickRole(str)
+    Learn
+    ForgetHabits
     PickTheme(u64)
     PickInterface(bool)
     Back
@@ -377,6 +386,23 @@ pub struct App {
     /// Set when the settings must be written to disk.
     pub settings_due: bool = false
     pub layouts: Vec<SavedLayout> = []
+    pub learn: bool = true
+    pub profiles: Vec<RoleProfile> = []
+    pub router_roles: Vec<RouterRole> = []
+    pub profile_open: bool = false
+    /// The screens of the workspace being suggested.
+    pub suggested: Vec<str> = []
+    pub forget_armed: bool = false
+    pub profile_rev: u64 = 0
+    pub profile_role: str = ""
+    /// Learned since the settings were last written.
+    pub learned_new: bool = false
+    pub learned_at: u64 = 0
+    pub looked_at: u64 = 0
+    /// When the user last did something.
+    pub touched: u64 = 0
+    pub probes: Vec<u64> = []
+    pub probes_left: u64 = 0
     pub now: u64 = 0
     pub w: f32 = 1360.0
     pub h: f32 = 860.0
@@ -548,7 +574,7 @@ pub fn App.pane_at(a: App, id: u32) -> Option<u64> {
     .None
 }
 
-priv fn App.new_pane(mut a: App, screen: u64) -> u32 {
+pub fn App.new_pane(mut a: App, screen: u64) -> u32 {
     a.last_pane += 1
     a.panes.push(Pane { id: a.last_pane, screen })
     a.last_pane
@@ -634,6 +660,12 @@ priv fn App.reset_link(mut a: App) {
     a.inspection = .None
     a.monitor_name = ""
     a.uplink_name = ""
+    a.probes.clear()
+    a.probes_left = 0
+    a.suggested.clear()
+    a.profile_rev = 0
+    a.profile_role = ""
+    a.touched = 0
     a.reveal = false
     a.snapshot_busy = false
     a.snapshot_problem = ""
@@ -680,6 +712,8 @@ pub fn App.link_lost(mut a: App, reason: str) {
     a.palette = .None
     a.drag = .None
     a.workspace_open = false
+    a.profile_open = false
+    if a.learned_new { a.learned_new = false; a.settings_due = true }
     a.menu = .None
     a.panes.clear()
     a.spaces.clear()
@@ -754,6 +788,8 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                     }
                 }
                 .Some(.Hint(i)) => a.add_hint(i, rec)
+                // A version that ignores `count-only` lists the entries instead.
+                .Some(.Probe(i)) => a.probes[i] += 1
                 .Some(.Command(pane)) => {
                     let text = ""
                     for p in rec.pairs {
@@ -793,6 +829,7 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                 }
                 .Some(.Look(path)) => a.guess(path)
                 .Some(.Hint(_)) => a.end_hints()
+                .Some(.Probe(_)) => a.probe_done()
                 .Some(.Cancel) => {}
                 .None => {}
             }
@@ -813,6 +850,8 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                     a.rebuild_diff()
                     a.read(IDENTITY)
                     a.refresh()
+                    a.read(RESOURCE)
+                    a.send_probes()
                 }
                 .Some(.Read(feed)) => a.finish_read(feed)
                 .Some(.Write { screen, done, sheet }) => {
@@ -825,6 +864,10 @@ priv fn App.on_event(mut a: App, e: tilebox.ros.Event) {
                     a.learned(path)
                 }
                 .Some(.Hint(_)) => a.end_hints()
+                .Some(.Probe(i)) => {
+                    if rec.has("ret") { a.probes[i] = std.num.parse_u64(rec.get("ret")) ?? 0 }
+                    a.probe_done()
+                }
                 .Some(.Cancel) => {}
                 .Some(.Command(pane)) => {
                     a.finish_run(pane)
@@ -885,13 +928,33 @@ priv fn App.remember(mut a: App) {
     a.save_due = true
 }
 
+// Finding out what kind of router this is
+
+priv fn App.send_probes(mut a: App) {
+    a.probes.clear()
+    a.probes_left = PROBES.len()
+    for i in 0..PROBES.len() {
+        a.probes.push(0)
+        let tag = a.client.send(["${PROBES[i]}/print", "=count-only="])
+        a.pending.push(Pending { tag, sent: a.now, ask: .Probe(i) })
+    }
+}
+
+priv fn App.probe_done(mut a: App) {
+    if a.probes_left == 0 { return }
+    a.probes_left -= 1
+    if a.probes_left == 0 { a.fit_profile() }
+}
+
 // Reading
 
 priv fn App.read(mut a: App, feed: u64) {
     if a.feeds[feed].busy || a.now < a.feeds[feed].retry_at { return }
     let path = a.screens[feed].path.clone()
     if path.is_empty() { return }
-    let tag = a.client.send(["$path/print"])
+    let words: Vec<str> = ["$path/print"]
+    if feed == DEFAULTS { words.push("?dst-address=0.0.0.0/0") }
+    let tag = a.client.send(words)
     a.feeds[feed].busy = true
     a.feeds[feed].incoming.clear()
     a.feeds[feed].incoming_bytes = 0
@@ -939,6 +1002,7 @@ priv fn App.collect_row(mut a: App, feed: u64, tag: u64, rec: tilebox.ros.Record
 pub fn App.invalidate_feed(mut a: App, feed: u64) {
     a.feeds[feed].stale = true
     if a.feeds[feed].busy { a.feeds[feed].read_again = true }
+    if feed == ROUTES { a.feeds[DEFAULTS].stale = true; if a.feeds[DEFAULTS].busy { a.feeds[DEFAULTS].read_again = true } }
 }
 
 /// Exponential backoff for failed or timed-out read-only operations. Retain the prior snapshot
@@ -969,6 +1033,7 @@ priv fn App.finish_read(mut a: App, feed: u64) {
     a.feeds[feed].incoming_bytes = 0
     if a.screens[feed].found { a.shape(feed) }
     if feed == INTERFACES { a.measure() }
+    if feed == RESOURCE && a.probes_left == 0 { a.fit_profile() }
     if feed == RESOURCE && a.demo is .None && a.feeds[RESOURCE].rows.len() > 0 {
         let board = a.feeds[RESOURCE].rows[0].get("board-name")
         let version = a.feeds[RESOURCE].rows[0].get("version").split(" ")[0].clone()
@@ -1104,6 +1169,7 @@ pub fn App.label_of(a: App, screen: u64, r: tilebox.ros.Record) -> str {
 
 priv fn App.write(mut a: App, screen: u64, words: Vec<str>, done: str, sheet: bool) {
     if !(a.phase is .Online) { return }
+    if screen != EVERYTHING && !done.is_empty() { a.note_use(screen, CHANGED) }
     let tag = a.client.send(words)
     a.pending.push(Pending { tag, sent: a.now, ask: .Write { screen, done: done.clone(), sheet } })
 }
@@ -1404,6 +1470,7 @@ priv fn App.start_run(mut a: App, words: Vec<str>) {
 priv fn App.send_run(mut a: App, pane: u32, words: Vec<str>) {
     let .Some(p) = a.pane_at(pane) else { return }
     if a.panes[p].running is .Some(_) { a.print(pane, "Stop the running command first.", .Warn); return }
+    a.note_use(a.panes[p].screen, RAN)
     let tag = a.client.send(words)
     a.panes[p].running = .Some(tag)
     a.panes[p].scroll = 0.0
@@ -1555,6 +1622,7 @@ pub fn App.entries(a: App) -> Vec<Entry> {
     all.push(Entry { label: "Even out panes", icon: "even", action: .Balance })
     all.push(Entry { label: "Reset workspaces to defaults", icon: "space", action: .ResetLayouts })
     all.push(Entry { label: "Close pane", icon: "xmark", action: .ClosePane })
+    all.push(Entry { label: "Your profile", icon: "trend", action: .Profile })
     all.push(Entry { label: "Settings", icon: "settings", action: .Settings })
     let looks = themes()
     for i in 0..looks.len() { all.push(Entry { label: "Use the ${looks[i].name} theme", icon: "settings", action: .UseTheme(i) }) }
@@ -1577,6 +1645,7 @@ pub fn App.entries(a: App) -> Vec<Entry> {
 
 priv fn App.open_pane(mut a: App, screen: u64) {
     if a.spaces.is_empty() { return }
+    a.note_use(screen, OPENED)
     // Reuse a pane that already shows it, or an empty one.
     for id in a.spaces[a.space].tree.panes() {
         if a.pane_at(id) is .Some(p) {
@@ -1638,13 +1707,16 @@ priv fn App.use_theme(mut a: App, i: u64) {
 }
 
 /// The settings to keep.
-pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), classic_ui: a.classic_ui, layouts: a.layouts.clone(), snapshots: a.snapshots.clone(), snapshot_serial: a.snapshot_serial, look: 1 } }
+pub fn App.settings(a: App) -> Settings { Settings { theme: themes()[a.theme].id.clone(), classic_ui: a.classic_ui, layouts: a.layouts.clone(), snapshots: a.snapshots.clone(), snapshot_serial: a.snapshot_serial, look: 1, learn: a.learn, profiles: a.profiles.clone(), router_roles: a.router_roles.clone() } }
 
 /// Applies settings read from disk.
 pub fn App.apply(mut a: App, s: Settings) {
     // Midnight used to be the default, so an old file that has it most likely never chose a theme.
     a.theme = if s.look == 0 && s.theme == "midnight" && !s.classic_ui { 0 } else { theme_index(s.theme) }
     a.classic_ui = s.classic_ui
+    a.learn = s.learn
+    a.profiles = valid_profiles(s.profiles)
+    a.router_roles = valid_router_roles(s.router_roles)
     a.layouts.clear()
     a.snapshots = valid_snapshots(s.snapshots)
     a.snapshot_serial = std.num.min(s.snapshot_serial, 1_000_000_000)
@@ -1674,6 +1746,7 @@ priv fn App.act(mut a: App, action: Action) {
             a.say("Restored default workspaces", .Good)
         }
         .Workspaces => { a.workspace_open = true; a.workspace_name = a.spaces[a.space].name.clone() }
+        .Profile => a.profile_open = true
         .Settings => a.settings_open = true
         .UseTheme(i) => a.use_theme(i)
         .Undo => a.write(EVERYTHING, ["/undo"], "Undid the last change", false)
@@ -1707,6 +1780,11 @@ priv fn App.expire_requests(mut a: App) {
                 a.say("Menu inspection timed out. Using the built-in menu list.", .Warn)
             }
             .Some(.Hint(_)) => a.end_hints()
+            .Some(.Probe(_)) => {
+                a.probe_done()
+                let cancel = a.client.send(["/cancel", "=tag=$tag"])
+                a.pending.push(Pending { tag: cancel, sent: a.now, ask: .Cancel })
+            }
             .Some(.Cancel) => a.say("The router did not confirm cancellation.", .Warn)
             _ => {}
         }
@@ -1737,6 +1815,7 @@ priv fn App.tick(mut a: App) {
         }
         a.finish_capture()
         a.refresh()
+        a.learn_tick(std.num.min(a.now - std.num.min(a.ticked, a.now), 1000))
     }
     a.ticked = a.now
 }
@@ -1752,7 +1831,8 @@ pub fn App.update(mut a: App, msg: Msg) {
         if !(msg is .Tick | .Resized(_, _) | .Do(.Disconnect) | .NewSession | .SwitchSession(_) | .CloseSession(_)) { return }
     }
     let menu = a.menu
-    if !(msg is .Tick | .Resized(_, _)) { a.menu = .None }
+    if !(msg is .Tick | .Resized(_, _)) { a.menu = .None; a.touched = a.now }
+    if !(msg is .Tick | .Resized(_, _) | .ForgetHabits) { a.forget_armed = false }
     let remember = msg is .SpaceAdd | .SpaceRename | .SpaceRemove | .Do(_) | .Focus(_) | .Show(_, _) | .Close(_) | .Split(_, _) | .FocusSide(_) | .MoveSide(_) | .Grow(_, _) | .Ratio(_, _) | .DropPane(_, _, _) | .OpenMenu(_) | .FormSave | .PaletteRun | .PaletteAt(_)
     match msg {
         .Tick => a.tick()
@@ -1919,6 +1999,7 @@ pub fn App.update(mut a: App, msg: Msg) {
         .Show(id, screen) => {
             if a.pane_at(id) is .Some(p) {
                 a.panes[p] = Pane { id, screen }
+                a.note_use(screen, OPENED)
                 if screen == MENUS { a.look("") }
                 a.focus(id)
                 a.refresh()
@@ -2111,6 +2192,12 @@ pub fn App.update(mut a: App, msg: Msg) {
         }
         .Uplink(name) => a.uplink_name = name.clone()
         .OpenSettings => a.settings_open = true
+        .OpenProfile => { a.profile_open = true; a.settings_open = false }
+        .AcceptProfile => a.accept_profile()
+        .DismissProfile => a.dismiss_suggestion()
+        .PickRole(id) => a.choose_role(id)
+        .Learn => { a.learn = !a.learn; a.suggested.clear(); a.settings_due = true }
+        .ForgetHabits => { if a.forget_armed { a.forget_habits() } else { a.forget_armed = true } }
         .PickTheme(i) => a.use_theme(i)
         .PickInterface(classic) => {
             if a.classic_ui != classic {
@@ -2121,6 +2208,7 @@ pub fn App.update(mut a: App, msg: Msg) {
         }
         .Back => {
             if menu is .Some(_) { return }
+            if a.profile_open { a.profile_open = false; return }
             if a.settings_open { a.settings_open = false; return }
             if a.lab_open { a.lab_open = false; return }
             if a.workspace_open { a.workspace_open = false; return }

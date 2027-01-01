@@ -30,7 +30,7 @@ pub fn App.strip(a: App) -> Strip {
 /// Parts of the title bar that take clicks, as `x y w h`. The rest drags the window on Windows.
 pub fn App.title_spots(a: App) -> Vec<(f32, f32, f32, f32)> {
     let high = a.session_height()
-    let layer = a.settings_open || a.workspace_open || a.menu is .Some(_) || a.sheet is .Some(_) || a.detail is .Some(_) || a.confirm is .Some(_) || a.palette is .Some(_)
+    let layer = a.settings_open || a.profile_open || a.workspace_open || a.menu is .Some(_) || a.sheet is .Some(_) || a.detail is .Some(_) || a.confirm is .Some(_) || a.palette is .Some(_)
     if layer { return [(0.0, 0.0, a.w, high)] }
     if a.classic_ui { return [(title_left() + 8.0, 0.0, CLASSIC_TAB * a.tabs.len().to_f32() + 120.0, high)] }
     let s = a.strip()
@@ -191,7 +191,7 @@ priv fn transport(a: App, c: Colors) -> (str, str, ui.Color) {
 }
 
 priv fn space_icon(name: str) -> str {
-    match name { "Home" => "home", "Network" => "tree", "Firewall" => "guard", "Operations" => "layers", "Lab" => "flask", _ => "layout" }
+    match name { "Home" => "home", "Network" => "tree", "Firewall" => "guard", "Operations" => "layers", "Lab" => "flask", "For you" => "trend", _ => "layout" }
 }
 
 priv fn modern_topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
@@ -382,7 +382,7 @@ priv fn hanging(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let w: f32 = 236.0
     let (x, y, rows): (f32, f32, f32) = match m {
         .Layout => (vp.w - w - 96.0, MODERN_SESSIONBAR + WORKBAR - 4.0, 7.0)
-        .Router => (9.0, MODERN_SESSIONBAR + 74.0, 5.0)
+        .Router => (9.0, MODERN_SESSIONBAR + 74.0, 6.0)
         .Devices => (a.device_split().1 - w - 12.0, 186.0, 3.0)
         .Uplink => a.uplink_spot(w)
     }
@@ -410,6 +410,7 @@ priv fn hanging(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
                         menu_item(mut v, c, "undo", "undo", "Undo last router change", "", in_w, .Do(.Undo))
                         menu_item(mut v, c, "redo", "redo", "Redo", "", in_w, .Do(.Redo))
                         menu_item(mut v, c, "new", "plus", "Connect to another router", "", in_w, .NewSession)
+                        menu_item(mut v, c, "profile", "trend", "Your profile", if role_named(a.role()) is .Some(r) { r.name } else { "" }, in_w, .OpenProfile)
                         menu_item(mut v, c, "set", "gear", "Settings", "", in_w, .OpenSettings)
                         menu_item(mut v, c, "off", "power", "Disconnect", "", in_w, .Do(.Disconnect))
                     }

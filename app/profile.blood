@@ -1,0 +1,414 @@
+/// Learns which screens are used most on each type of router and suggests a workspace from that.
+/// Only names of screens and how much each is used are kept, never commands, addresses or data.
+namespace tilebox.app
+
+/// How much one screen is used. A point is about a millisecond of work in it.
+@derive(std.Json, Eq)
+pub struct Habit { pub key: str, pub points: u64 = 0 }
+
+/// What was learned on one type of router.
+@derive(std.Json, Eq)
+pub struct RoleProfile {
+    pub role: str
+    /// Learned on simulated routers, and used only there.
+    pub demo: bool = false
+    pub day: u64 = 0
+    pub habits: Vec<Habit> = []
+    /// The screens of the workspace in use, most used first.
+    pub picks: Vec<str> = []
+    /// Counts accepted suggestions, so that each router gets every version once.
+    pub rev: u64 = 0
+    /// The day from which a new suggestion may show by itself.
+    pub quiet_until: u64 = 0
+}
+
+/// A type the user chose for one router.
+@derive(std.Json, Eq)
+pub struct RouterRole { pub host: str, pub port: str = "", pub role: str }
+
+pub struct Role { pub id: str, pub name: str, pub many: str, pub about: str }
+
+pub fn roles() -> Vec<Role> {
+    [
+        Role { id: "edge", name: "Edge router", many: "edge routers", about: "BGP to other networks" }
+        Role { id: "core", name: "Core router", many: "core routers", about: "Internal routing with OSPF or BGP" }
+        Role { id: "access", name: "Access router", many: "access routers", about: "PPPoE or hotspot users" }
+        Role { id: "user", name: "User router", many: "user routers", about: "One home, office or customer" }
+        Role { id: "switch", name: "Switch", many: "switches", about: "Ports and VLANs" }
+        Role { id: "wireless", name: "Wireless", many: "wireless devices", about: "Access points and radio links" }
+        Role { id: "other", name: "Other", many: "other routers", about: "Anything else" }
+    ]
+}
+
+pub fn role_named(id: str) -> Option<Role> {
+    for r in roles() { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+pub const OPENED: u64 = 30_000
+pub const CHANGED: u64 = 180_000
+pub const RAN: u64 = 90_000
+/// How much work a first suggestion needs: about twenty minutes, or three on a simulated router.
+pub const ENOUGH: u64 = 1_200_000
+pub const ENOUGH_DEMO: u64 = 180_000
+/// Without input for this long, nobody is assumed to be looking.
+priv const AWAY: u64 = 60_000
+priv const MOST_PICKS: u64 = 5
+priv const QUIET_DAYS: u64 = 7
+priv const MOST_POINTS: u64 = 10_000_000_000
+
+// Which type of router this is
+
+/// Counted once after signing in. The router only answers with a number.
+pub const PROBES: [str; 7] = [
+    "/routing/bgp/session", "/routing/bgp/peer", "/interface/pppoe-server/server", "/ip/hotspot", "/routing/ospf/neighbor", "/ip/firewall/nat", "/ip/dhcp-server"
+]
+
+/// The type that fits, and why. `counts` has one number for each of `PROBES`.
+pub fn detect_role(board: str, counts: Vec<u64>) -> (str, str) {
+    if counts.len() < PROBES.len() { return ("other", "") }
+    let bgp = std.num.max(counts[0], counts[1])
+    let serves = counts[5] > 0 || counts[6] > 0
+    if bgp > 0 {
+        // One BGP session beside OSPF is usually internal. Several mostly go to other networks.
+        if counts[4] > 0 && bgp < 2 { return ("core", "It has BGP and OSPF neighbours") }
+        return ("edge", if bgp == 1 { "It has a BGP peer" } else { "It has $bgp BGP peers" })
+    }
+    if counts[2] > 0 { return ("access", "It runs a PPPoE server") }
+    if counts[3] > 0 { return ("access", "It runs a hotspot") }
+    let b = std.text.ascii_lower_str(board)
+    for w in ["crs", "css", "netpower"] { if b.contains(w) { return ("switch", "$board is a switch") } }
+    for w in ["cap", "wap", "sxt", "lhg", "mant", "netmetal", "groove", "basebox", "omnitik", "disc", "dynadish", "cube", "metal"] {
+        if b.contains(w) { return ("wireless", "$board is a wireless device") }
+    }
+    if counts[4] > 0 { return ("core", "It has OSPF neighbours") }
+    if serves { return ("user", if counts[6] > 0 { "It hands out addresses with DHCP" } else { "It shares a connection with NAT" }) }
+    ("other", "Nothing points to one type")
+}
+
+/// What names this router in the list of chosen types.
+pub fn App.role_place(a: App) -> (str, str) {
+    if a.demo is .Some(_) { ("demo:${a.demo_preset}:${a.lab_node}", "") } else { (a.host.clone(), a.port.clone()) }
+}
+
+pub fn App.chosen_role(a: App) -> Option<str> {
+    let (host, port) = a.role_place()
+    for r in a.router_roles { if r.host == host && r.port == port { return .Some(r.role.clone()) } }
+    .None
+}
+
+/// The type of the connected router, or nothing until that is known.
+pub fn App.role(a: App) -> str {
+    if !(a.phase is .Online) { return "" }
+    if a.chosen_role() is .Some(r) { return r }
+    a.found_role().0
+}
+
+/// The type worked out from the router itself, and why.
+pub fn App.found_role(a: App) -> (str, str) {
+    if a.probes_left > 0 || a.probes.len() < PROBES.len() || a.feeds[RESOURCE].rows.is_empty() { return ("", "") }
+    detect_role(a.feeds[RESOURCE].rows[0].get("board-name"), a.probes)
+}
+
+/// An empty id goes back to the type BloodBox works out.
+pub fn App.choose_role(mut a: App, id: str) {
+    if !(a.phase is .Online) || (!id.is_empty() && role_named(id) is .None) { return }
+    let (host, port) = a.role_place()
+    a.router_roles.retain { r => !(r.host == host && r.port == port) }
+    if !id.is_empty() {
+        while a.router_roles.len() >= 200 { let _ = try a.router_roles.remove(0) }
+        a.router_roles.push(RouterRole { host, port, role: id.clone() })
+    }
+    a.suggested.clear()
+    a.settings_due = true
+    a.fit_profile()
+}
+
+// Learning
+
+pub fn App.today(a: App) -> u64 { a.local(a.now) / 86_400_000 }
+
+pub fn App.profile_at(a: App, role: str) -> Option<u64> {
+    let demo = a.demo is .Some(_)
+    for i in 0..a.profiles.len() { if a.profiles[i].role == role && a.profiles[i].demo == demo { return .Some(i) } }
+    .None
+}
+
+/// How a screen is named in the settings file: its number, or the path of a RouterOS menu.
+pub fn App.screen_key(a: App, screen: u64) -> str { if a.screens[screen].found { a.screens[screen].path.clone() } else { "@$screen" } }
+
+priv fn valid_key(key: str) -> bool {
+    if !key.starts_with("@") { return valid_menu_path(key) }
+    let n = std.num.parse_u64(key[1..]) catch { _ => return false }
+    n != LAUNCHER && builtin_screen(n)
+}
+
+pub fn App.key_title(a: App, key: str) -> (str, str) {
+    if !key.starts_with("@") { return ("bullets", tilebox.ros.title_of(key)) }
+    let n = std.num.parse_u64(key[1..]) ?? 1
+    if n < a.screens.len() { nav(n, a.screens[n]) } else { ("bullets", key.clone()) }
+}
+
+pub fn RoleProfile.total(p: RoleProfile) -> u64 {
+    let sum: u64 = 0
+    for h in p.habits { sum += h.points }
+    sum
+}
+
+/// Adds points for a screen, to the type of router it is used on.
+pub fn App.note_use(mut a: App, screen: u64, points: u64) {
+    if !a.learn || screen == LAUNCHER || screen >= a.screens.len() { return }
+    let role = a.role()
+    if role.is_empty() { return }
+    let key = a.screen_key(screen)
+    if !valid_key(key) { return }
+    let day = a.today()
+    let at = match a.profile_at(role) {
+        .Some(i) => i
+        .None => {
+            a.profiles.push(RoleProfile { role: role.clone(), demo: a.demo is .Some(_), day })
+            a.profiles.len() - 1
+        }
+    }
+    // What was done long ago counts a little less each day.
+    let gone = std.num.min(day - std.num.min(a.profiles[at].day, day), 120)
+    if a.profiles[at].day == 0 { a.profiles[at].day = day }
+    else if gone > 0 {
+        for i in 0..a.profiles[at].habits.len() {
+            for _d in 0..gone { a.profiles[at].habits[i].points = a.profiles[at].habits[i].points * 97 / 100 }
+        }
+        a.profiles[at].habits.retain { h => h.points > 1000 }
+        a.profiles[at].day = day
+    }
+    a.learned_new = true
+    for i in 0..a.profiles[at].habits.len() {
+        if a.profiles[at].habits[i].key == key {
+            a.profiles[at].habits[i].points = std.num.min(a.profiles[at].habits[i].points + points, MOST_POINTS)
+            return
+        }
+    }
+    if a.profiles[at].habits.len() >= 48 {
+        let least: u64 = 0
+        for i in 0..a.profiles[at].habits.len() { if a.profiles[at].habits[i].points < a.profiles[at].habits[least].points { least = i } }
+        let _ = try a.profiles[at].habits.remove(least)
+    }
+    a.profiles[at].habits.push(Habit { key, points })
+}
+
+/// Counts the time spent in the current pane, and looks for a suggestion now and then.
+pub fn App.learn_tick(mut a: App, ms: u64) {
+    if !a.learn || a.spaces.is_empty() { return }
+    let busy = a.settings_open || a.profile_open || a.workspace_open
+    if a.touched > 0 && a.now < a.touched + AWAY && !busy {
+        if a.pane_at(a.spaces[a.space].focus) is .Some(p) { a.note_use(a.panes[p].screen, ms) }
+    }
+    if a.now >= a.looked_at + 5000 { a.looked_at = a.now; a.look_for_suggestion() }
+    // Written once a minute, not on every tick.
+    if a.learned_new && a.now >= a.learned_at + 60_000 { a.learned_at = a.now; a.learned_new = false; a.settings_due = true }
+}
+
+// Suggesting
+
+/// Habits, most used first.
+pub fn ranked(p: RoleProfile) -> Vec<Habit> {
+    let all = p.habits.clone()
+    all.sort_by { x, y => y.points.cmp(x.points) }
+    all
+}
+
+/// The screens worth a pane: the most used, without those that were only glanced at.
+pub fn picks_of(p: RoleProfile) -> Vec<str> {
+    let total = p.total()
+    let out: Vec<str> = []
+    for h in ranked(p) { if out.len() < MOST_PICKS && h.points * 100 >= total * 6 { out.push(h.key.clone()) } }
+    out
+}
+
+pub fn App.needed(a: App) -> u64 { if a.demo is .Some(_) { ENOUGH_DEMO } else { ENOUGH } }
+
+priv fn same_set(x: Vec<str>, y: Vec<str>) -> bool {
+    if x.len() != y.len() { return false }
+    for k in x { if !y.contains(k) { return false } }
+    true
+}
+
+/// What the workspace for this router would hold now. Empty until enough is known.
+pub fn App.offer(a: App) -> Vec<str> {
+    let .Some(i) = a.profile_at(a.role()) else { return [] }
+    let p = a.profiles[i]
+    if p.total() < a.needed() { return [] }
+    let picks = picks_of(p)
+    if picks.len() < 2 { return [] }
+    picks
+}
+
+priv fn App.look_for_suggestion(mut a: App) {
+    let picks = a.offer()
+    let .Some(i) = a.profile_at(a.role()) else { return }
+    let p = a.profiles[i]
+    if picks.is_empty() || a.today() < p.quiet_until || same_set(picks, p.picks) {
+        if !a.suggested.is_empty() { a.suggested.clear(); a.repaint = true }
+        return
+    }
+    // Stays as it was first shown, so that the card does not change while it is being read.
+    if a.suggested.is_empty() { a.suggested = picks; a.repaint = true }
+}
+
+pub fn App.dismiss_suggestion(mut a: App) {
+    a.profile_open = false
+    a.suggested.clear()
+    if a.profile_at(a.role()) is .Some(i) { a.profiles[i].quiet_until = a.today() + QUIET_DAYS; a.settings_due = true }
+}
+
+/// The share of use of each pick, from 0 to 1.
+pub fn pick_weights(p: RoleProfile, picks: Vec<str>) -> Vec<f32> {
+    let sum: u64 = 0
+    let each: Vec<u64> = []
+    for k in picks {
+        let n: u64 = 1
+        for h in p.habits { if h.key == k { n = std.num.max(h.points, 1) } }
+        sum += n
+        each.push(n)
+    }
+    let out: Vec<f32> = []
+    for n in each { out.push(n.to_f32() / std.num.max(sum, 1).to_f32()) }
+    out
+}
+
+/// Panes `ids` in order of use: the first gets the most room, on the left.
+pub fn profile_tree(ids: Vec<u32>, weight: Vec<f32>) -> tilebox.tile.Tree {
+    let t = tilebox.tile.Tree.new()
+    if ids.is_empty() || ids.len() != weight.len() { return t }
+    let n = ids.len()
+    let _ = t.insert(ids[0], ids[0], .Right)
+    if n > 1 { let _ = t.insert(ids[1], ids[0], .Right) }
+    if n > 2 { let _ = t.insert(ids[2], ids[1], .Below) }
+    if n > 3 { let _ = t.insert(ids[3], ids[0], .Below) }
+    if n > 4 { let _ = t.insert(ids[4], ids[2], .Below) }
+    if n > 1 {
+        let left = weight[0] + if n > 3 { weight[3] } else { 0.0 }
+        let _ = t.nudge(ids[0], .Row, std.num.clamp(left, 0.5, 0.6) - 0.5)
+    }
+    if n > 3 { let _ = t.nudge(ids[0], .Column, std.num.clamp(weight[0] / (weight[0] + weight[3]), 0.45, 0.66) - 0.5) }
+    if n > 4 { let _ = t.nudge(ids[1], .Column, 0.38 - 0.5) }
+    else if n > 2 { let _ = t.nudge(ids[1], .Column, std.num.clamp(weight[1] / (weight[1] + weight[2]), 0.42, 0.6) - 0.5) }
+    t
+}
+
+// Using it
+
+/// Makes the offered workspace the one for this type of router, and opens it here.
+pub fn App.accept_profile(mut a: App) {
+    let role = a.role()
+    let .Some(i) = a.profile_at(role) else { return }
+    let picks = if a.suggested.is_empty() { a.offer() } else { a.suggested.clone() }
+    if picks.is_empty() { return }
+    if !a.can_place_profile() { return }
+    if !same_set(picks, a.profiles[i].picks) || a.profiles[i].rev == 0 {
+        // Close to the time in seconds, so that numbers stay unique after everything was forgotten.
+        a.profiles[i].rev = std.num.max(a.profiles[i].rev + 1, a.local(a.now) / 1000)
+    }
+    a.profiles[i].picks = picks
+    a.profiles[i].quiet_until = a.today() + QUIET_DAYS
+    a.suggested.clear()
+    a.profile_open = false
+    a.settings_due = true
+    a.place_profile(i)
+    let name = if role_named(role) is .Some(r) { r.many.clone() } else { "routers" }
+    a.say("Your workspace for $name is ready", .Good)
+}
+
+pub fn App.profile_space(a: App) -> Option<u64> {
+    for i in 0..a.spaces.len() { if a.spaces[i].profile { return .Some(i) } }
+    .None
+}
+
+priv fn App.can_place_profile(mut a: App) -> bool {
+    if a.profile_space() is .Some(at) {
+        for id in a.spaces[at].tree.panes() {
+            if a.pane_at(id) is .Some(p) && a.panes[p].running is .Some(_) { a.say("Stop the command running in your workspace first.", .Warn); return false }
+        }
+        return true
+    }
+    if a.spaces.len() >= MAX_SPACES { a.say("Remove a workspace first. There can be $MAX_SPACES.", .Warn); return false }
+    true
+}
+
+/// Builds the workspace of profile `i` on this router, in place of an earlier version.
+priv fn App.place_profile(mut a: App, i: u64) {
+    let p = a.profiles[i].clone()
+    let ids: Vec<u32> = []
+    for key in p.picks {
+        let screen = if key.starts_with("@") { std.num.parse_u64(key[1..]) ?? OVERVIEW } else { a.get_menu_screen(key) }
+        ids.push(a.new_pane(screen))
+    }
+    let tree = profile_tree(ids, pick_weights(p, p.picks))
+    a.profile_rev = p.rev
+    a.profile_role = p.role.clone()
+    if a.profile_space() is .Some(at) {
+        let old = a.spaces[at].tree.panes()
+        a.panes.retain { x => !old.contains(x.id) }
+        a.spaces[at].tree = tree
+        a.spaces[at].focus = ids[0]
+        a.spaces[at].zoom = false
+        a.space = at
+    } else {
+        let name = "For you"
+        let n: u64 = 2
+        while !a.name_ok(name, .None) { name = "For you $n"; n += 1 }
+        a.spaces.push(Workspace { name, tree, focus: ids[0], profile: true })
+        a.space = a.spaces.len() - 1
+    }
+    a.refresh()
+    a.keep_layout()
+}
+
+/// Gives a router the workspace already accepted for its type, once for each version of it.
+pub fn App.fit_profile(mut a: App) {
+    let role = a.role()
+    if role.is_empty() || a.spaces.is_empty() { return }
+    let .Some(i) = a.profile_at(role) else { return }
+    let p = a.profiles[i]
+    if p.rev == 0 || p.picks.is_empty() || (a.profile_rev == p.rev && a.profile_role == role) { return }
+    let name = if role_named(role) is .Some(r) { r.many.clone() } else { "routers" }
+    // No room is not worth a warning here: nobody asked for anything.
+    if a.profile_space() is .None && a.spaces.len() >= MAX_SPACES { return }
+    for x in a.panes { if x.running is .Some(_) { return } }
+    a.place_profile(i)
+    a.say("Opened your workspace for $name", .Good)
+}
+
+pub fn App.forget_habits(mut a: App) {
+    a.forget_armed = false
+    a.suggested.clear()
+    a.learned_new = false
+    a.profiles.clear()
+    a.settings_due = true
+    a.say("Forgot what was learned. Your workspaces stay.", .Good)
+}
+
+/// Settings files can be edited by hand, so nothing in them is trusted.
+pub fn valid_profiles(all: Vec<RoleProfile>) -> Vec<RoleProfile> {
+    let out: Vec<RoleProfile> = []
+    for p in all {
+        let twice = false
+        for o in out { if o.role == p.role && o.demo == p.demo { twice = true } }
+        if twice || role_named(p.role) is .None { continue }
+        let good = RoleProfile { role: p.role.clone(), demo: p.demo, day: std.num.min(p.day, 2_000_000), rev: std.num.min(p.rev, 100_000_000_000), quiet_until: std.num.min(p.quiet_until, 2_000_000) }
+        let keys: Vec<str> = []
+        for h in p.habits {
+            if good.habits.len() >= 48 || keys.contains(h.key) || !valid_key(h.key) { continue }
+            keys.push(h.key.clone())
+            good.habits.push(Habit { key: h.key.clone(), points: std.num.min(h.points, MOST_POINTS) })
+        }
+        for k in p.picks { if good.picks.len() < MOST_PICKS && valid_key(k) && !good.picks.contains(k) { good.picks.push(k.clone()) } }
+        out.push(good)
+    }
+    out
+}
+
+pub fn valid_router_roles(all: Vec<RouterRole>) -> Vec<RouterRole> {
+    let out: Vec<RouterRole> = []
+    for r in all { if out.len() < 200 && r.host.len() <= 255 && r.port.len() <= 5 && role_named(r.role) is .Some(_) { out.push(r.clone()) } }
+    out
+}

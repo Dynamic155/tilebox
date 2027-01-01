@@ -417,6 +417,9 @@ priv fn tab_info(a: tilebox.app.App) -> tilebox.app.TabInfo {
 priv fn sync_prefs(mut dest: tilebox.app.App, src: tilebox.app.App) {
     dest.theme = src.theme
     dest.classic_ui = src.classic_ui
+    dest.learn = src.learn
+    if dest.profiles != src.profiles { dest.profiles = src.profiles.clone() }
+    if dest.router_roles != src.router_roles { dest.router_roles = src.router_roles.clone() }
     if dest.lab_revision != src.lab_revision {
         dest.lab_project = src.lab_project.clone()
         dest.lab_revision = src.lab_revision
@@ -479,6 +482,11 @@ priv fn swap_tab(mut a: tilebox.app.App, mut parked: Vec<tilebox.app.App>, i: u6
     next.near_problem = a.near_problem.clone()
     next.near_at = a.near_at
     next.wall = a.wall
+    // Nobody is working in the tab that is left.
+    a.touched = 0
+    next.learned_new = a.learned_new
+    next.learned_at = a.learned_at
+    a.learned_new = false
     next.settings_due = a.settings_due
     next.save_due = a.save_due
     next.lab_due = a.lab_due
@@ -665,7 +673,7 @@ pub fn main() -> u8 {
                 store_saved(a.saved) catch { std.sys.IoError { .. } => a.say("Could not save the list of routers.", .Warn) }
             }
         }
-        if a.settings_due { store_settings(a.settings()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save BloodBox settings.") } }
+        if a.settings_due || a.learned_new { store_settings(a.settings()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save BloodBox settings.") } }
         if a.lab_due && !a.lab_storage_blocked { store_lab(a.lab_project) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save router lab.") } }
         close_lab(move lab_vm)
         close_radar(move radar)

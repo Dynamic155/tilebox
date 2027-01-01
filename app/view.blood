@@ -28,7 +28,9 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         if a.classic_ui { sessionbar(a, c, mut v, vp) } else { modern_sessionbar(a, c, mut v, vp) }
         if a.workspace_open && a.phase is .Online { workspace_panel(a, c, mut v, vp) }
         if !a.classic_ui { hanging(a, c, mut v, vp) }
+        suggestion_card(a, c, mut v, vp)
         if a.settings_open { settings_page(a, looks, c, mut v, vp) }
+        if a.profile_open { profile_page(a, c, mut v, vp) }
         toasts(a, c, mut v, vp)
     }
     keys(a, mut v)
@@ -1416,7 +1418,7 @@ priv fn toasts(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let n = a.toasts.len()
     for i in 0..n {
         let t = a.toasts[i]
-        let y = vp.h - 58.0 - 48.0 * (n - 1 - i).to_f32()
+        let y = vp.h - 58.0 - a.card_room() - 48.0 * (n - 1 - i).to_f32()
         v.col("toast$i", placed(vp.w - 392.0, y, 376.0, 40.0)) { mut v =>
             let st = v.style(ui.Style {
                 overlay: true, blocks_input: false, bg: .Some(c.raised), radius: 9.0, border_w: 1.0, border: .Some(c.line), pad: ui.Insets.xy(14.0, 0.0)
@@ -1440,7 +1442,7 @@ priv fn settings_page(a: App, looks: Vec<Theme>, c: Colors, mut v: ui.View<Msg>,
             v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
                 v.row("head", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
                     let t = ink(mut v, c.text, 19.0, ui.FACE_SEMIBOLD)
-                    v.text("t", "Appearance", t)
+                    v.text("t", "Settings", t)
                     v.space()
                     icon_button(mut v, c, "x", "xmark", "Close settings", false, .Back)
                 }
@@ -1454,6 +1456,15 @@ priv fn settings_page(a: App, looks: Vec<Theme>, c: Colors, mut v: ui.View<Msg>,
                     }
                     let m = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
                     v.text("hint", "Switch instantly. Your router sessions and tile layouts stay as they are.", m)
+                    rule(mut v, c, "profile-rule")
+                    v.row("profile", ui.Box { w: .Fixed { pt: w - 60.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                        v.col("words", ui.Box { w: .Fixed { pt: w - 230.0 }, gap: 4.0 }) { mut v =>
+                            line(mut v, "t", "Your profile", w - 230.0, c.text, 15.0, ui.FACE_SEMIBOLD)
+                            line(mut v, "m", "A workspace made from what you use most on each type of router.", w - 230.0, c.muted, 12.5, ui.FACE_REGULAR)
+                        }
+                        v.space()
+                        press(mut v, c, "open", "trend", "Open", .Normal, .Fixed { pt: 110.0 }, 34.0, .OpenProfile)
+                    }
                     rule(mut v, c, "appearance-rule")
                     v.text("theme-title", "Color theme", title)
                     // Feature the new theme without changing the saved ids or existing indices.

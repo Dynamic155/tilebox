@@ -1,6 +1,6 @@
 # BloodBox
 
-Formerly TileBox. See [what changed in 0.7.0](CHANGELOG.md).
+Formerly TileBox. See [what changed in 0.8.0](CHANGELOG.md).
 
 A desktop manager for MikroTik RouterOS devices with tiling panes, written in [Blood](https://github.com/anomalyco/blood).
 
@@ -32,6 +32,7 @@ No revocation/OCSP validation is implemented in this preview. Keep the OpenSSL d
 - **Editing:** add, edit, enable, disable, reorder and remove entries. Only the fields you change are sent. Removing always asks first, and Undo and Redo use the router's own history, which may include changes made by other clients.
 - **Tiling:** drag a pane by its title to an edge to dock it, or to the middle to swap. Drag the gaps to resize. Up to eight named workspaces keep separate layouts per router, restored across restart. Create, rename or remove empty workspaces from Workspaces. Use the command palette to reset them.
 - **Session tabs:** up to five independent online/demo/sign-in sessions. Ctrl/Cmd+N creates a tab; switching leaves other tabs connected. Closing a tab disconnects it, unless a change is still waiting for the router.
+- **A workspace made for you.** BloodBox notices which screens you use most and, after about 20 minutes of work, suggests a **For you** workspace with them. It learns separately for edge, core, access and user routers, switches and wireless devices, works out the type of each router by itself, and lets you correct it. You see a preview first, and nothing moves until you accept. Your other routers of that type get it when you next connect. Only screen names and how much each is used are kept, on this computer. Turn it off or clear it under **Settings > Your profile**.
 - **Topology map:** default routes on the left, neighbours, VLANs and tunnels on the right, coloured by state. Click one to see its traffic. It shows what this router knows, not a complete multi-hop map. Scroll down for every port and its bridge.
 - **Traffic monitor:** follow an interface selected in a table or topology and retain up to 900 samples in memory per session, resetting on disconnect.
 - **Config snapshots:** locally retain up to eight redacted snapshots across routers, based on seven known configuration tables. Compare the newest snapshot with earlier ones; rule order changes are included. These are non-atomic, read-only audit copies, not full restore images. Configuration values such as comments and IP addresses may be sensitive.
@@ -58,6 +59,7 @@ No revocation/OCSP validation is implemented in this preview. Keep the OpenSSL d
 - On a Mac, turn BloodBox on under **System Settings > Privacy & Security > Local Network**.
 - Discovery does not cross routers or most VPNs. Type the address instead.
 
+![A workspace suggested from what you use most](docs/profile.png)
 ![Themes in Settings](docs/settings.png)
 ![Operations workspace: topology, traffic monitoring and linked inspector](docs/many.png)
 ![Firewall rules in the BloodBox theme](docs/firewall.png)

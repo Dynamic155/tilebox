@@ -66,9 +66,17 @@ pub fn scene(name: str) -> tilebox.app.App {
         }
         return a
     }
-    a.update(.Demo)
+    if name.contains("isp") { a.start_lab_preset("isp") } else { a.update(.Demo) }
     a.pump_demo()
     run_demo(mut a, 290)
+    if name.starts_with("profile") {
+        for (screen, points) in if name.contains("isp") { [(4u64, 90_000u64), (2, 70_000), (16, 40_000), (11, 30_000), (10, 22_000)] } else { [(7u64, 80_000u64), (5, 60_000), (2, 42_000), (10, 30_000), (8, 6000)] } {
+            a.note_use(screen, if name.contains("early") { points / 4 } else { points })
+        }
+        run_demo(mut a, 6)
+        if name.contains("page") || name.contains("early") { a.update(.OpenProfile) }
+        if name.contains("used") { a.update(.AcceptProfile); run_demo(mut a, 4) }
+    }
     if name.starts_with("network") { a.update(.Do(.Go(1))); run_demo(mut a, 3) }
     if name.starts_with("firewall") {
         a.update(.Do(.Go(2)))

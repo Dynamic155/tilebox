@@ -103,6 +103,8 @@ pub const BACKUPS: u64 = 17
 pub const INSPECTION: u64 = 18
 pub const NEIGHBORS: u64 = 19
 pub const BRIDGE_PORTS: u64 = 20
+/// Only the default routes: a full table can hold a million, which the map does not need.
+pub const DEFAULTS: u64 = 22
 /// The serial number. Virtual routers have none.
 pub const BOARD: u64 = 21
 
@@ -135,7 +137,7 @@ pub fn screens() -> Vec<Screen> {
                 Column { key: "status", label: "Status", width: 54.0, look: .Status, rank: 3, shell: .Modern }
                 Column { key: "rx-rate", label: "RX", width: 72.0, look: .Rx, rank: 1, shell: .Modern }
                 Column { key: "tx-rate", label: "TX", width: 72.0, look: .Tx, rank: 1, shell: .Modern }
-                Column { key: "spark", label: "Traffic (60s)", width: 72.0, look: .Spark, rank: 4, shell: .Modern }
+                Column { key: "spark", label: "Last 60s", width: 72.0, look: .Spark, rank: 4, shell: .Modern }
                 Column { key: "type", label: "Type", width: 64.0, rank: 3, shell: .Classic }
                 Column { key: "rx-byte", label: "Received", width: 84.0, look: .Size, rank: 4, shell: .Classic }
                 Column { key: "tx-byte", label: "Sent", width: 84.0, look: .Size, rank: 4, shell: .Classic }
@@ -289,6 +291,7 @@ pub fn screens() -> Vec<Screen> {
         Screen { title: "Neighbors", about: "", icon: "route", path: "/ip/neighbor", refresh_ms: 5000 }
         Screen { title: "Bridge ports", about: "", icon: "ports", path: "/interface/bridge/port", refresh_ms: 10000 }
         Screen { title: "Routerboard", about: "", icon: "ports", path: "/system/routerboard", refresh_ms: 600_000 }
+        Screen { title: "Default routes", about: "", icon: "route", path: "/ip/route", refresh_ms: 10_000 }
     ]
 }
 
@@ -340,7 +343,7 @@ pub fn columns_for(rows: Vec<tilebox.ros.Record>) -> Vec<Column> {
 /// The menus that must be read while `screen` is visible.
 pub fn feeds(screen: u64) -> Vec<u64> {
     if screen == OVERVIEW { return [RESOURCE, INTERFACES, LOG, BOARD] }
-    if screen == TOPOLOGY { return [INTERFACES, NEIGHBORS, BRIDGE_PORTS, ADDRESSES, ROUTES] }
+    if screen == TOPOLOGY { return [INTERFACES, NEIGHBORS, BRIDGE_PORTS, ADDRESSES, DEFAULTS] }
     if screen == MONITOR { return [INTERFACES] }
     if screen == LAUNCHER || screen == COMMAND || screen == MENUS || screen == BACKUPS || screen == INSPECTION { return [] }
     [screen]

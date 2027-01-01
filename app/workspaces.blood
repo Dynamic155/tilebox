@@ -15,6 +15,8 @@ pub struct SavedSpace {
     pub nodes: Vec<tilebox.tile.SavedNode> = []
     pub panes: Vec<SavedPane> = []
     pub focus: u32 = 0
+    /// The workspace made from what is used most.
+    pub profile: bool = false
 }
 
 @derive(std.Json, Eq)
@@ -30,6 +32,9 @@ pub struct SavedLayout {
     /// 1 once saved by a version that starts with five workspaces.
     pub design: u64 = 0
     pub spaces: Vec<SavedSpace> = []
+    /// Which version of which profile this router has been given.
+    pub profile_rev: u64 = 0
+    pub profile_role: str = ""
 }
 
 priv fn App.layout_matches(a: App, l: SavedLayout) -> bool {
@@ -65,10 +70,10 @@ pub fn App.keep_layout(mut a: App) {
         host: if demo { "" } else { a.host.clone() }
         port: if demo { "" } else { a.port.clone() }
         user: if demo { "" } else { a.user.clone() }
-        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, lab_node: if demo { a.lab_node } else { 0 }, secure: !demo && a.secure, active: a.space, design: 1
+        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, lab_node: if demo { a.lab_node } else { 0 }, secure: !demo && a.secure, active: a.space, design: 1, profile_rev: a.profile_rev, profile_role: a.profile_role.clone()
     }
     for s in a.spaces {
-        let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus }
+        let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus, profile: s.profile }
         for id in s.tree.panes() {
             let .Some(i) = a.pane_at(id) else { return }
             let p = a.panes[i]
@@ -137,13 +142,15 @@ pub fn App.restore_layout(mut a: App) -> bool {
             a.panes.push(Pane { id: p.id, screen })
             a.last_pane = std.num.max(a.last_pane, p.id)
         }
-        a.spaces.push(Workspace { name: s.name.clone(), tree, focus: s.focus })
+        a.spaces.push(Workspace { name: s.name.clone(), tree, focus: s.focus, profile: s.profile })
     }
     a.space = l.active
+    a.profile_rev = l.profile_rev
+    a.profile_role = l.profile_role.clone()
     true
 }
 
-priv fn App.name_ok(a: App, name: str, skip: Option<u64>) -> bool {
+pub fn App.name_ok(a: App, name: str, skip: Option<u64>) -> bool {
     if !valid_space_name(name) { return false }
     for i in 0..a.spaces.len() {
         if skip is .Some(k) && k == i { continue }

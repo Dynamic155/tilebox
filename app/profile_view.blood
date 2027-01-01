@@ -1,0 +1,220 @@
+/// The suggestion card and the page behind it: what was learned, and the workspace made from it.
+namespace tilebox.app
+
+priv const CARD_W: f32 = 376.0
+priv const CARD_H: f32 = 126.0
+
+/// Whether the card that offers a workspace is showing.
+pub fn App.suggesting(a: App) -> bool {
+    !a.suggested.is_empty() && a.phase is .Online && !a.profile_open && !a.settings_open
+}
+
+/// How far messages move up to leave room for the card.
+pub fn App.card_room(a: App) -> f32 { if a.suggesting() { CARD_H + 10.0 } else { 0.0 } }
+
+priv fn names_of(a: App, keys: Vec<str>) -> str {
+    let out = ""
+    for i in 0..keys.len() {
+        if i > 0 { out.push(", ") }
+        out.push(a.key_title(keys[i]).1)
+    }
+    out
+}
+
+pub fn suggestion_card(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    if !a.suggesting() { return }
+    let many = if role_named(a.role()) is .Some(r) { r.many.clone() } else { "routers" }
+    let again = if a.profile_at(a.role()) is .Some(i) { a.profiles[i].rev > 0 } else { false }
+    v.col("suggestion", placed(vp.w - CARD_W - 16.0, vp.h - a.status_height() - CARD_H - 12.0, CARD_W, CARD_H)) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(c.raised), radius: 9.0, border_w: 1.0, border: .Some(c.accent), pad: ui.Insets.all(14.0), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.4 })
+        v.col("card", ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: CARD_H }, gap: 6.0, style: st }) { mut v =>
+            let w = CARD_W - 30.0
+            line(mut v, "t", if again { "Update your workspace for $many?" } else { "A workspace made for you" }, w, c.text, 14.0, ui.FACE_SEMIBOLD)
+            line(mut v, "a", if again { "What you use has changed:" } else { "What you use most on $many:" }, w, c.muted, 12.5, ui.FACE_REGULAR)
+            line(mut v, "n", names_of(a, a.suggested), w, c.text, 12.5, ui.FACE_REGULAR)
+            v.space()
+            v.row("do", ui.Box { w: .Fixed { pt: w }, gap: 8.0, align: .Center }) { mut v =>
+                press(mut v, c, "see", "", "Preview", .Primary, .Fixed { pt: 104.0 }, 31.0, .OpenProfile)
+                press(mut v, c, "no", "", "Not now", .Ghost, .Fixed { pt: 88.0 }, 31.0, .DismissProfile)
+            }
+        }
+    }
+}
+
+/// A small drawing of the panes, in place and with their names.
+priv fn workspace_picture(a: App, keys: Vec<str>, weight: Vec<f32>, w: f32, h: f32, c: Colors, mut v: ui.View<Msg>) {
+    let ids: Vec<u32> = []
+    for i in 0..keys.len() { ids.push(i.to_u32() + 1) }
+    let tree = profile_tree(ids, weight)
+    let all = tree.layout(tilebox.tile.Area { x: 8.0, y: 8.0, w: w - 16.0, h: h - 16.0 }, 6.0)
+    let back = v.style(ui.Style { bg: .Some(c.desk), radius: 8.0, border_w: 1.0, border: .Some(c.line) })
+    v.stack("picture", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: back }) { mut v =>
+        for t in all.tiles {
+            let k = t.pane.to_u64() - 1
+            let (icon, title) = a.key_title(keys[k])
+            v.col("p$k", placed(t.area.x, t.area.y, t.area.w, t.area.h)) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(c.raised), radius: 5.0, border_w: 1.0, border: .Some(if k == 0 { c.accent } else { ui.Color.over_srgb(c.line, c.text, 0.12) }), pad: ui.Insets.xy(8.0, 7.0), clip_children: true })
+                v.row("b", ui.Box { w: .Fixed { pt: t.area.w }, h: .Fixed { pt: t.area.h }, gap: 7.0, style: st }) { mut v =>
+                    glyph(mut v, "i", icon, 15.0, if k == 0 { c.accent } else { c.muted })
+                    line(mut v, "t", title, t.area.w - 42.0, c.text, 12.0, ui.FACE_MEDIUM)
+                }
+            }
+        }
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, c: Colors, key: str, title: str, note: str, w: f32) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 3.0 }) { mut v =>
+        line(mut v, "t", title, w, c.text, 14.5, ui.FACE_SEMIBOLD)
+        if !note.is_empty() {
+            let m = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+            v.text_box("n", note, .Fixed { pt: w }, .Hug, m)
+        }
+    }
+}
+
+/// Which type this router is, with the others to choose from.
+priv fn role_picker(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let (found, why) = a.found_role()
+    let chosen = a.chosen_role()
+    let now = a.role()
+    let note = if chosen is .Some(_) { "You chose this type." } else if found.is_empty() { "Working out the type of this router." } else { "$why. Not right? Choose another type." }
+    section(mut v, c, "router", "${a.router_name()}: ${if role_named(now) is .Some(r) { r.name } else { "checking" }}", note, w)
+    let all = roles()
+    let cols: u64 = if w >= 600.0 { 4 } else { 3 }
+    let one = (w - 8.0 * (cols - 1).to_f32()) / cols.to_f32()
+    let slots = all.len() + 1
+    for r in 0..(slots + cols - 1) / cols {
+        v.row("roles$r", ui.Box { gap: 8.0 }) { mut v =>
+            for i in r * cols..std.num.min(r * cols + cols, slots) {
+                if i < all.len() { press(mut v, c, all[i].id, "", all[i].name, if all[i].id == now { .Primary } else { .Normal }, .Fixed { pt: one }, 32.0, .PickRole(all[i].id.clone())) }
+                else if chosen is .Some(_) { press(mut v, c, "auto", "", "Work it out for me", .Ghost, .Fixed { pt: one }, 32.0, .PickRole("")) }
+            }
+        }
+    }
+}
+
+priv fn usage_bars(a: App, p: RoleProfile, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let all = ranked(p)
+    let total = std.num.max(p.total(), 1)
+    for i in 0..std.num.min(all.len(), 6) {
+        let (icon, title) = a.key_title(all[i].key)
+        let part = all[i].points.to_f32() / total.to_f32()
+        v.row("use$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            glyph(mut v, "i", icon, 16.0, c.muted)
+            line(mut v, "t", title, 150.0, c.text, 13.0, ui.FACE_REGULAR)
+            let bw = w - 16.0 - 150.0 - 44.0 - 30.0
+            let track = v.style(ui.Style { bg: .Some(c.raised), radius: 4.0 })
+            v.row("bar", ui.Box { w: .Fixed { pt: bw }, h: .Fixed { pt: 8.0 }, style: track }) { mut v => bar(mut v, "f", std.num.max(bw * part, 4.0), 8.0, c.accent) }
+            line(mut v, "n", "${(part * 100.0 + 0.5).to_u64()}%", 44.0, c.muted, 12.5, ui.FACE_REGULAR)
+        }
+    }
+}
+
+pub fn profile_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let w = std.num.min(760.0, vp.w - 32.0)
+    let h = std.num.min(790.0, vp.h - MODERN_SESSIONBAR * 2.0)
+    let in_w = w - 50.0
+    scrim(mut v, vp, "profile") { mut v =>
+        v.col("at", placed((vp.w - w) / 2.0, (vp.h - h) / 2.0, w, h)) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(c.pane), radius: 10.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
+            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                    let t = ink(mut v, c.text, 19.0, ui.FACE_SEMIBOLD)
+                    v.text("t", "Your profile", t)
+                    v.space()
+                    icon_button(mut v, c, "x", "xmark", "Close your profile", false, .Back)
+                }
+                rule(mut v, c, "r")
+                v.scroll("body", ui.Box { h: .Fixed { pt: h - 56.0 }, gap: 11.0, pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 22.0 } }) { mut v =>
+                    if a.phase is .Online {
+                        role_picker(a, in_w, c, mut v)
+                        flat(mut v, c, "r1", in_w)
+                        this_profile(a, in_w, c, mut v)
+                    } else {
+                        section(mut v, c, "out", "Made from how you work", "BloodBox notices which screens you use most on each type of router, and suggests a workspace with them. Connect to a router to see its type and its workspace.", in_w)
+                    }
+                    other_types(a, in_w, c, mut v)
+                    flat(mut v, c, "r2", in_w)
+                    v.row("learn", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                        v.row("toggle", ui.Box { w: .Fixed { pt: in_w - 188.0 }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                            v.on_click(.Learn)
+                            v.describe_click_label(if a.learn { "Learn from how I work, on" } else { "Learn from how I work, off" })
+                            let st = v.style(ui.Style { bg: .Some(if a.learn { c.fill } else { c.desk }), border_w: 1.0, border: .Some(if a.learn { c.fill } else { c.faint }), radius: 4.0 })
+                            v.row("box", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                                if a.learn { glyph(mut v, "i", "check", 15.0, c.on_accent) }
+                            }
+                            line(mut v, "t", "Learn from how I work", 260.0, c.text, 13.5, ui.FACE_REGULAR)
+                        }
+                        if !a.profiles.is_empty() { press(mut v, c, "forget", "", if a.forget_armed { "Click again to forget" } else { "Forget everything" }, if a.forget_armed { .Danger } else { .Normal }, .Fixed { pt: 176.0 }, 32.0, .ForgetHabits) }
+                    }
+                    let m = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+                    v.text_box("privacy", "Only the names of screens and how much each is used are kept, on this computer. Commands, addresses and router data are never part of it. Simulated routers learn separately.", .Fixed { pt: in_w }, .Hug, m)
+                }
+            }
+        }
+    }
+}
+
+priv fn this_profile(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let role = a.role()
+    let .Some(r) = role_named(role) else { return }
+    let at = a.profile_at(role)
+    let total = if at is .Some(i) { a.profiles[i].total() } else { 0 }
+    if at is .Some(i) {
+        section(mut v, c, "most", "What you use most on ${r.many}", "", w)
+        usage_bars(a, a.profiles[i], w, c, mut v)
+    }
+    let offer = if a.suggested.is_empty() { a.offer() } else { a.suggested.clone() }
+    if offer.is_empty() {
+        let part = std.num.min(total.to_f32() / a.needed().to_f32(), 1.0)
+        section(mut v, c, "soon", if part >= 1.0 { "One more screen to go" } else { "Still learning: ${(part * 100.0).to_u64()}%" },
+            if !a.learn { "Learning is off, so nothing is added." } else if part >= 1.0 { "You have used one screen almost all the time. A workspace needs at least two." } else { "Work as you normally do on ${r.many}. A suggestion appears after about ${a.needed() / 60_000} minutes." }, w)
+        let track = v.style(ui.Style { bg: .Some(c.raised), radius: 4.0 })
+        v.row("part", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 8.0 }, style: track }) { mut v => if part > 0.0 { bar(mut v, "f", std.num.max(w * part, 4.0), 8.0, c.accent) } }
+        return
+    }
+    let .Some(i) = at else { return }
+    let p = a.profiles[i]
+    let here = a.profile_space() is .Some(_)
+    let same = same_screens(offer, p.picks)
+    flat(mut v, c, "r3", w)
+    section(mut v, c, "made", "Your workspace for ${r.many}", if same && here { "In use. A new one is suggested when what you use changes." } else if here { "Replaces the panes in your current one. Other workspaces stay as they are." } else { "Added as a new workspace, on this and your other ${r.many}. Nothing else moves." }, w)
+    v.row("show", ui.Box { w: .Fixed { pt: w }, gap: 16.0 }) { mut v =>
+        let pw = w - 196.0
+        workspace_picture(a, offer, pick_weights(p, offer), pw, 176.0, c, mut v)
+        v.col("do", ui.Box { w: .Fixed { pt: 180.0 }, gap: 9.0 }) { mut v =>
+            if same && here { press(mut v, c, "use", "check", "In use", .Normal, .Fixed { pt: 180.0 }, 36.0, .Do(.Go(a.profile_space() ?? 0))) }
+            else { press(mut v, c, "use", "", if here { "Update workspace" } else { "Use this workspace" }, .Primary, .Fixed { pt: 180.0 }, 36.0, .AcceptProfile) }
+            if !a.suggested.is_empty() { press(mut v, c, "later", "", "Not now", .Normal, .Fixed { pt: 180.0 }, 34.0, .DismissProfile) }
+        }
+    }
+}
+
+priv fn same_screens(x: Vec<str>, y: Vec<str>) -> bool {
+    if x.len() != y.len() { return false }
+    for k in x { if !y.contains(k) { return false } }
+    true
+}
+
+/// One line for each other type with something learned.
+priv fn other_types(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let now = a.role()
+    let demo = a.demo is .Some(_)
+    let first = true
+    for i in 0..a.profiles.len() {
+        let p = a.profiles[i]
+        if (p.role == now && p.demo == demo) || p.demo != demo || p.habits.is_empty() { continue }
+        let .Some(r) = role_named(p.role) else { continue }
+        if first { first = false; flat(mut v, c, "ro", w); section(mut v, c, "others", "Other types", "", w) }
+        v.row("type$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            line(mut v, "n", r.name, 130.0, c.text, 13.0, ui.FACE_MEDIUM)
+            let top: Vec<str> = []
+            for h in ranked(p) { if top.len() < 3 { top.push(h.key.clone()) } }
+            line(mut v, "t", names_of(a, top), w - 280.0, c.muted, 12.5, ui.FACE_REGULAR)
+            v.space()
+            let part = std.num.min(p.total() * 100 / if p.demo { ENOUGH_DEMO } else { ENOUGH }, 100)
+            line(mut v, "s", if p.rev > 0 { "Workspace in use" } else { "$part% learned" }, 110.0, c.muted, 12.5, ui.FACE_REGULAR)
+        }
+    }
+}

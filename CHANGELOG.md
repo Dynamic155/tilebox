@@ -1,3 +1,13 @@
+# BloodBox v0.8.0: your profile
+
+- Learns which screens you use most on each type of router, and suggests a workspace made from them. Nothing changes until you accept the preview.
+- Works out the type of each router: edge, core, access, user router, switch or wireless. Choose another from the router menu, under Your profile.
+- Only screen names and how much each is used are kept, on this computer. Learning can be switched off, and cleared.
+- Simulated routers learn separately and need only three minutes, so it can be tried safely.
+- Fixed: the topology map on Home read the whole route table every 3 seconds. It now asks only for the default routes, which matters on routers with full BGP tables.
+
+---
+
 # BloodBox v0.7.0: redesign
 
 - New Modern look, with the crimson BloodBox theme as the default. Classic is still there under Settings > Interface.

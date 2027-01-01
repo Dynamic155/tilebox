@@ -1,0 +1,234 @@
+namespace tilebox.app
+
+/// 1 January 2027, in milliseconds.
+priv const DAY_ONE: u64 = 1_798_761_600_000
+priv const DAY: u64 = 86_400_000
+
+priv fn on(preset: str) -> App {
+    let a = App.start()
+    a.wall = DAY_ONE
+    a.now = 1000
+    a.start_lab_preset(preset)
+    for _i in 0..4u64 { a.pump_demo() }
+    a
+}
+
+/// Lets `n` seconds pass.
+priv fn wait(mut a: App, n: u64) { for _i in 0..n { a.now += 1000; a.update(.Tick); a.pump_demo() } }
+
+priv fn points(a: App, role: str, screen: u64) -> u64 {
+    let .Some(i) = a.profile_at(role) else { return 0 }
+    for h in a.profiles[i].habits { if h.key == "@$screen" { return h.points } }
+    0
+}
+
+/// Enough use of four screens for a suggestion.
+priv fn work(mut a: App) {
+    a.note_use(FILTER, 90_000)
+    a.note_use(LEASES, 60_000)
+    a.note_use(LOG, 40_000)
+    a.note_use(NAT, 1000)
+    wait(mut a, 6)
+}
+
+test "the type of a router follows from what it runs" {
+    let none: Vec<u64> = [0, 0, 0, 0, 0, 0, 0]
+    assert detect_role("CCR2116", [3, 0, 0, 0, 2, 0, 0]).0 == "edge"
+    assert detect_role("CCR2004", [0, 2, 0, 0, 0, 1, 1]).0 == "edge"
+    assert detect_role("CCR2004", [1, 0, 0, 0, 3, 0, 0]).0 == "core"
+    assert detect_role("CCR2004", [0, 0, 0, 0, 3, 0, 0]).0 == "core"
+    assert detect_role("CCR1009", [0, 0, 1, 0, 2, 4, 0]).0 == "access"
+    assert detect_role("CRS326-24G-2S+", none).0 == "switch"
+    assert detect_role("cAP ax", none).0 == "wireless"
+    assert detect_role("hAP ax3", [0, 0, 0, 0, 0, 1, 1]).0 == "user"
+    assert detect_role("CHR", none).0 == "other"
+}
+
+test "the router is asked for counts, and its type is known after signing in" {
+    let a = on("office")
+    assert a.role() == "user"
+    let b = on("isp")
+    assert b.probes[0] == 2
+    assert b.role() == "edge"
+}
+
+test "only time with someone at work counts" {
+    let a = on("office")
+    wait(mut a, 30)
+    // Nobody has touched anything since signing in.
+    assert a.profiles.is_empty()
+    a.update(.Focus(a.spaces[0].focus))
+    wait(mut a, 30)
+    let seen = points(a, "user", OVERVIEW)
+    assert seen >= 29_000 && seen <= 31_000
+    wait(mut a, 300)
+    assert points(a, "user", OVERVIEW) < 61_000
+}
+
+test "opening a screen counts, and switching learning off stops it" {
+    let a = on("office")
+    a.update(.Do(.Open(NAT)))
+    assert points(a, "user", NAT) >= OPENED
+    a.update(.Learn)
+    let before = points(a, "user", NAT)
+    a.update(.Do(.Open(NAT)))
+    wait(mut a, 10)
+    assert points(a, "user", NAT) == before
+    assert !a.settings().learn
+}
+
+test "nothing moves until the suggestion is accepted" {
+    let a = on("office")
+    let spaces = a.spaces.len()
+    wait(mut a, 6)
+    assert a.suggested.is_empty()
+    work(mut a)
+    assert a.suggesting()
+    // The glance at NAT is not worth a pane.
+    assert a.suggested == ["@7", "@5", "@10"]
+    assert a.spaces.len() == spaces
+    a.update(.AcceptProfile)
+    assert a.spaces.len() == spaces + 1
+    assert a.spaces[a.space].name == "For you" && a.spaces[a.space].profile
+    let first = a.spaces[a.space].focus
+    let .Some(p) = a.pane_at(first) else { assert false; return }
+    assert a.panes[p].screen == FILTER
+    assert a.arrange().tiles.len() == 3
+    wait(mut a, 20)
+    assert a.suggested.is_empty()
+}
+
+test "not now keeps quiet for a week" {
+    let a = on("office")
+    work(mut a)
+    a.update(.DismissProfile)
+    wait(mut a, 20)
+    assert a.suggested.is_empty()
+    // It can still be had from the page.
+    assert a.offer().len() >= 3
+    a.wall += DAY * 8
+    a.note_use(FILTER, 90_000)
+    wait(mut a, 6)
+    assert a.suggesting()
+}
+
+test "a change of habit replaces the workspace instead of adding another" {
+    let a = on("office")
+    work(mut a)
+    a.update(.AcceptProfile)
+    let spaces = a.spaces.len()
+    a.wall += DAY * 8
+    a.note_use(ADDRESSES, 300_000)
+    wait(mut a, 6)
+    assert a.suggested[0] == "@3"
+    a.update(.AcceptProfile)
+    assert a.spaces.len() == spaces
+    let .Some(p) = a.pane_at(a.spaces[a.space].focus) else { assert false; return }
+    assert a.panes[p].screen == ADDRESSES
+}
+
+test "each type of router learns on its own" {
+    let a = on("office")
+    work(mut a)
+    a.update(.AcceptProfile)
+    a.update(.Do(.Disconnect))
+    a.start_lab_preset("isp")
+    for _i in 0..4u64 { a.pump_demo() }
+    assert a.role() == "edge"
+    assert a.profile_space() is .None
+    assert points(a, "edge", FILTER) == 0
+    assert a.offer().is_empty()
+}
+
+test "another router of the same type gets the workspace once" {
+    let a = on("office")
+    work(mut a)
+    a.update(.AcceptProfile)
+    a.update(.Do(.Disconnect))
+    a.start_lab_preset("branch")
+    for _i in 0..4u64 { a.pump_demo() }
+    assert a.role() == "user"
+    let .Some(at) = a.profile_space() else { assert false; return }
+    // Closing its panes and removing it is respected on the next visit.
+    a.update(.Do(.Go(at)))
+    for id in a.spaces[at].tree.panes() { a.update(.Close(id)) }
+    a.update(.SpaceRemove)
+    assert a.profile_space() is .None
+    a.update(.Do(.Disconnect))
+    a.start_lab_preset("branch")
+    for _i in 0..4u64 { a.pump_demo() }
+    assert a.profile_space() is .None
+}
+
+test "a type can be chosen by hand, and given back" {
+    let a = on("office")
+    a.update(.PickRole("access"))
+    assert a.role() == "access"
+    a.update(.Do(.Disconnect))
+    a.start_lab_preset("office")
+    for _i in 0..4u64 { a.pump_demo() }
+    assert a.role() == "access"
+    a.update(.PickRole(""))
+    assert a.role() == "user"
+}
+
+test "old habits fade" {
+    let a = on("office")
+    a.note_use(FILTER, 100_000)
+    a.wall += DAY * 30
+    a.note_use(NAT, 1000)
+    let left = points(a, "user", FILTER)
+    assert left > 30_000 && left < 50_000
+}
+
+test "the settings file keeps the profile, and nothing that was typed" {
+    let a = on("office")
+    a.update(.Do(.Go(4)))
+    let pane = a.spaces[4].focus
+    a.update(.CommandText(pane, "/ping address=10.9.8.7 count=1"))
+    a.update(.CommandRun(pane))
+    wait(mut a, 3)
+    work(mut a)
+    a.update(.AcceptProfile)
+    assert points(a, "user", COMMAND) >= RAN
+    let all = a.settings()
+    let learned = std.json.encode(all.profiles)
+    assert !learned.contains("ping") && !learned.contains("10.9") && !learned.contains("office")
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(std.json.encode(all))?)
+    assert b.profiles == a.profiles
+}
+
+test "a damaged profile is dropped" {
+    let all: Vec<RoleProfile> = [
+        RoleProfile { role: "user", habits: [Habit { key: "@7", points: 5 }, Habit { key: "@0", points: 5 }, Habit { key: "@999", points: 5 }, Habit { key: "/x y", points: 5 }], picks: ["@7", "@13", "nonsense"] }
+        RoleProfile { role: "user" }
+        RoleProfile { role: "wizard" }
+    ]
+    let good = valid_profiles(all)
+    assert good.len() == 1
+    assert good[0].habits.len() == 1 && good[0].picks == ["@7"]
+}
+
+test "forgetting needs a second click and leaves workspaces alone" {
+    let a = on("office")
+    work(mut a)
+    a.update(.AcceptProfile)
+    let spaces = a.spaces.len()
+    a.update(.ForgetHabits)
+    assert !a.profiles.is_empty()
+    a.update(.OpenProfile)
+    assert !a.forget_armed
+    a.update(.ForgetHabits)
+    a.update(.ForgetHabits)
+    assert a.profiles.is_empty() && a.spaces.len() == spaces
+}
+
+test "the map asks for the default routes only" {
+    let a = on("isp")
+    assert a.feeds[DEFAULTS].loaded
+    assert a.feeds[DEFAULTS].rows.len() < 5
+    for r in a.feeds[DEFAULTS].rows { assert r.get("dst-address") == "0.0.0.0/0" }
+    // The full table of 500 routes was never read for it.
+    assert !a.feeds[ROUTES].loaded
+}

@@ -36,7 +36,7 @@ pub fn App.face_row(a: App, face: str) -> Option<u64> {
 /// One node for each default route.
 pub fn App.ways_out(a: App) -> Vec<Node> {
     let out: Vec<Node> = []
-    for r in a.feeds[ROUTES].rows {
+    for r in a.feeds[DEFAULTS].rows {
         if r.get("dst-address") != "0.0.0.0/0" || r.is_on("disabled") { continue }
         let gate = r.get("gateway").split("%")[0].clone()
         let (face, ip): (str, str) = if a.face_row(gate) is .Some(_) { (gate.clone(), a.face_address(gate)) }
@@ -147,7 +147,7 @@ pub fn topology_map(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<M
             for i in 0..ln {
                 v.col("l$i", placed(x1, rows_y(i, ln, h, node_h), node_w, node_h)) { mut v => node_box(mut v, c, "n", left[i], node_w, node_h, false) }
             }
-            if ln == 0 && a.feeds[ROUTES].loaded {
+            if ln == 0 && a.feeds[DEFAULTS].loaded {
                 v.col("none", placed(x1, mid - 8.0, node_w, 18.0)) { mut v => line(mut v, "t", "No default route", node_w, c.muted, 12.0, ui.FACE_REGULAR) }
             }
             for i in 0..rn {
