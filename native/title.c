@@ -20,13 +20,17 @@ void *blood_win_hwnd_for_host(uint64_t host);
 uint32_t blood_win_set_titlebar(void *hwnd, float height_pt, uint32_t flags, const float *rects, uint32_t count);
 /* Programs that link this file without Blood's window code still have to link. */
 void *bb_no_hwnd(uint64_t host) { (void)host; return 0; }
+void *(*volatile bb_hwnd)(uint64_t) = blood_win_hwnd_for_host;
 uint32_t bb_no_titlebar(void *h, float y, uint32_t f, const float *r, uint32_t n) { (void)h; (void)y; (void)f; (void)r; (void)n; return 0; }
 #pragma comment(linker, "/alternatename:blood_win_hwnd_for_host=bb_no_hwnd")
 #pragma comment(linker, "/alternatename:blood_win_set_titlebar=bb_no_titlebar")
 
+/* 1 when it worked, 0 when Blood refused, -1 without a window, -2 when not linked with Blood. */
 int32_t bb_title_apply(uint64_t host, int32_t height) {
-    void *hwnd = blood_win_hwnd_for_host(host);
-    return hwnd ? (int32_t)blood_win_set_titlebar(hwnd, (float)height, 0, spots, spot_count) : 0;
+    if (bb_hwnd == bb_no_hwnd) return -2;
+    void *hwnd = bb_hwnd(host);
+    if (!hwnd) return -1;
+    return (int32_t)blood_win_set_titlebar(hwnd, (float)height, 0, spots, spot_count);
 }
 #else
 int32_t bb_title_apply(uint64_t host, int32_t height) { (void)host; (void)height; return 0; }

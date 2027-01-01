@@ -17,7 +17,7 @@ public static class Win {
     }
 }
 '@
-$app = Start-Process $Program '--demo', '--no-discovery' -PassThru
+$app = Start-Process $Program '--demo', '--no-discovery' -PassThru -RedirectStandardError title-errors.txt
 try {
     for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh(); if ($app.HasExited) { throw 'BloodBox stopped' }; if ($app.MainWindowHandle -ne 0) { break } }
     Start-Sleep -Seconds 4
@@ -29,11 +29,12 @@ try {
     Write-Host "Window '$($app.MainWindowTitle)', $($r.R) by $($r.B)"
     # 1 is the app itself, 2 drags the window, 8, 9 and 20 are minimize, maximize and close.
     $want = @(
-        @('logo', 60, 24, 2), @('session tab', 180, 24, 1), @('new session', 310, 24, 1), @('empty space', 360, 24, 2)
-        @('search', ($r.R - 200), 24, 1), @('minimize', ($r.R - 115), 15, 8), @('maximize', ($r.R - 70), 15, 9), @('close', ($r.R - 20), 15, 20)
+        @('logo', 60, 24, 2), @('session tab', 180, 24, 1), @('new session', 310, 24, 1), @('empty space', 360, 24, 2),
+        @('search', ($r.R - 200), 24, 1), @('minimize', ($r.R - 115), 15, 8), @('maximize', ($r.R - 70), 15, 9), @('close', ($r.R - 20), 15, 20),
         @('workspace tab', 260, 72, 1)
     )
     $bad = 0
+    Get-Content title-errors.txt -ErrorAction SilentlyContinue | Write-Host
     foreach ($w in $want) {
         $got = [Win]::Hit($h, $w[1], $w[2])
         $ok = $got -eq $w[3]

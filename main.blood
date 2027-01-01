@@ -499,10 +499,10 @@ priv fn leave(mut a: tilebox.app.App) -> bool {
 }
 
 /// Marks the tabs and the search box as clickable in the title bar.
-priv fn mark_title(a: tilebox.app.App, handle: u64) needs { TitleNative } {
+priv fn mark_title(a: tilebox.app.App, handle: u64) -> i32 needs { TitleNative } {
     TitleNative.begin()
     for s in a.title_spots() { TitleNative.spot(s.0.to_i32(), s.1.to_i32(), s.2.to_i32(), s.3.to_i32()) }
-    let _ = TitleNative.apply(handle, a.session_height().to_i32())
+    TitleNative.apply(handle, a.session_height().to_i32())
 }
 
 /// Local time minus the running clock, in milliseconds.
@@ -598,6 +598,7 @@ pub fn main() -> u8 {
         let last_store: u64 = 0
         let wall_read: u64 = 0
         let marked: Vec<(f32, f32, f32, f32)> = []
+        let title_tries: u64 = 0
         let startup_revealed = false
         let startup_failed = false
         while r.next(mut a, shell, tilebox.app.draw, on) {
@@ -633,7 +634,15 @@ pub fn main() -> u8 {
             update_tabs(mut a, parked)
             if std.os.target() is .Windows && startup_revealed {
                 let spots = a.title_spots()
-                if spots != marked { mark_title(a, r.window_handle(ui.app.MAIN)); marked = spots }
+                if spots != marked {
+                    let done = mark_title(a, r.window_handle(ui.app.MAIN))
+                    // Tried again on the next turn when the window is not ready yet.
+                    if done == 1 { marked = spots }
+                    else {
+                        title_tries += 1
+                        if title_tries == 20 { std.sys.Stdio.eprintln("BloodBox could not set up its title bar ($done).") }
+                    }
+                }
             }
             if !no_discovery && startup_revealed { radar = scan(mut a, move radar) }
             if a.repaint {
