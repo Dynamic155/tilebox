@@ -1,0 +1,181 @@
+namespace tilebox.app
+
+priv fn demo() -> App {
+    let a = App.start()
+    a.now = 1000
+    a.update(.Demo)
+    for _i in 0..3u64 { a.pump_demo() }
+    for _i in 0..4u64 { a.now += 1000; a.update(.Tick); a.pump_demo() }
+    a
+}
+
+priv fn press_at(mut a: App, id: ui.Id) {
+    let w = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+    w.input_with(mut a, .Activate { id }, { s, mut v => draw(ui.app.MAIN, s, mut v) }, { mut s, move m, move cmds => s.update(m); move cmds })
+}
+
+test "the map shows both uplinks, the neighbours and the VLANs" {
+    let a = demo()
+    let out = a.ways_out()
+    assert out.len() == 2
+    assert out[0].title == "WAN fibre" && out[0].note == "203.0.113.18" && out[0].face == "ether1"
+    assert out[0].tone is .Good
+    // The backup route is ready but not in use.
+    assert out[1].face == "ether2" && out[1].tone is .Warn && out[1].icon == "tower"
+    let near = a.attached()
+    assert near[0].title == "core-switch" && near[0].face == "ether3"
+    let vlan = false
+    for n in near { if n.title == "vlan10-staff" { vlan = true; assert n.note == "10.10.10.0/24" } }
+    assert vlan
+}
+
+test "a router without a serial number is not reported as a problem" {
+    let a = demo()
+    assert a.feeds[BOARD].loaded
+    assert a.feeds[BOARD].problem.is_empty()
+}
+
+test "the device table joins what is nearby with what is saved" {
+    let a = App.start()
+    a.near = [
+        tilebox.ros.Neighbor { name: "gw", address: "10.0.0.1", mac: "AA", board: "RB5009", version: "7.16.2 (stable)" }
+        tilebox.ros.Neighbor { name: "new", mac: "BB" }
+    ]
+    a.saved = [
+        Saved { name: "gw", host: "10.0.0.1", port: "8729", user: "admin", secure: true }
+        Saved { name: "branch", host: "10.9.0.1", port: "8729", user: "netops", secure: true, group: "Cape" }
+        Saved { name: "visitor", host: "10.8.0.1", port: "8729", user: "admin", kept: false }
+    ]
+    let all = a.devices()
+    assert all.len() == 3
+    assert all[0].state is .Online && all[0].version == "7.16.2" && all[0].saved is .Some(_)
+    assert all[1].state is .NoAddress
+    assert all[2].name == "branch" && all[2].state is .NotSeen
+    a.update(.ShowDevices(.Online))
+    assert a.devices().len() == 1
+    a.update(.Devices(.Groups))
+    let grouped = a.devices()
+    assert grouped.len() == 2 && grouped[0].group == "Cape"
+    a.update(.Devices(.Recent))
+    assert a.devices().len() == 3
+    a.update(.DeviceSearch("cape"))
+    assert a.devices().len() == 1
+}
+
+test "choosing a saved router fills the form, and its group can be changed" {
+    let a = App.start()
+    a.saved = [Saved { name: "branch", host: "10.9.0.1", port: "8728", user: "netops", group: "Cape" }]
+    a.update(.Devices(.Saved))
+    press_at(mut a, ui.key("root").child("found").child("box").child("rows").child("s0"))
+    assert a.host == "10.9.0.1" && a.user == "netops" && a.group == "Cape"
+    a.update(.Group("Durban"))
+    assert a.saved[0].group == "Durban"
+    assert a.save_due
+}
+
+test "the connection form works by clicking" {
+    let a = App.start()
+    let form = ui.key("root").child("connect").child("box").child("body")
+    press_at(mut a, form.child("how").child("pick").child("API"))
+    assert !a.secure && a.port == "8728"
+    press_at(mut a, form.child("keep"))
+    assert !a.remember
+    press_at(mut a, form.child("lab"))
+    assert a.lab_open
+    press_at(mut a, ui.key("root").child("pages").child("in").child("devices"))
+    assert !a.lab_open
+}
+
+test "menus open from their buttons and close with escape or a choice" {
+    let a = demo()
+    press_at(mut a, ui.key("root").child("workbar").child("tools").child("layout"))
+    assert a.menu is .Some(.Layout)
+    a.update(.Back)
+    assert a.menu is .None
+    a.update(.ShowMenu(.Router))
+    press_at(mut a, ui.key("root").child("hanging").child("at").child("card").child("set"))
+    assert a.menu is .None
+    assert a.settings_open
+}
+
+test "the filter opens from the pane header and is cleared when closed" {
+    let a = demo()
+    let id: u32 = 0
+    for p in a.panes { if p.screen == INTERFACES { id = p.id } }
+    a.update(.FindIn(id))
+    a.update(.Filter(id, "vlan"))
+    a.update(.FindIn(id))
+    let .Some(p) = a.pane_at(id) else { assert false; return }
+    assert a.panes[p].filter.is_empty() && !a.panes[p].finding
+}
+
+test "interfaces sort by their measured rate" {
+    let a = demo()
+    let col: u64 = 0
+    for i in 0..a.screens[INTERFACES].columns.len() { if a.screens[INTERFACES].columns[i].key == "rx-rate" { col = i } }
+    let p: u64 = 0
+    for i in 0..a.panes.len() { if a.panes[i].screen == INTERFACES { p = i } }
+    let id = a.panes[p].id
+    a.update(.Sort(id, col))
+    a.update(.Sort(id, col))
+    let rows = a.rows_of(p)
+    for i in 1..rows.len() { assert a.rate_of(a.feeds[INTERFACES].rows[rows[i - 1]], "rx-rate") >= a.rate_of(a.feeds[INTERFACES].rows[rows[i]], "rx-rate") }
+}
+
+test "old settings get the new look once, and a chosen theme is kept" {
+    let a = App.start()
+    a.apply(std.json.decode<Settings>("{\"theme\":\"midnight\"}")?)
+    assert a.theme == theme_index("bloodbox")
+    a.update(.PickTheme(theme_index("midnight")))
+    let b = App.start()
+    b.apply(std.json.decode<Settings>(std.json.encode(a.settings()))?)
+    assert b.theme == theme_index("midnight")
+    b.apply(std.json.decode<Settings>("{\"theme\":\"midnight\",\"classic_ui\":true}")?)
+    assert b.theme == theme_index("midnight") && b.classic_ui
+}
+
+test "classic starts with its own three panes" {
+    let a = App.start()
+    a.now = 1000
+    a.update(.PickInterface(true))
+    a.update(.Demo)
+    for _i in 0..3u64 { a.pump_demo() }
+    assert a.arrange().tiles.len() == 3
+}
+
+test "the title bar stays clickable where it has controls" {
+    let a = demo()
+    a.tabs = [TabInfo { id: 1, title: "one", phase: .Online }, TabInfo { id: 2, title: "two", phase: .SignedOut }]
+    for w in [900.0f32, 1360.0, 2200.0] {
+        a.update(.Resized(w, 700.0))
+        let spots = a.title_spots()
+        assert spots.len() == 2
+        // Tabs and the search box never meet, or reach the window buttons.
+        assert spots[0].0 + spots[0].2 <= spots[1].0
+        assert spots[1].0 + spots[1].2 <= w - title_right() + 0.01
+    }
+    a.update(.OpenSettings)
+    assert a.title_spots()[0].2 == a.w
+}
+
+test "times and scales read naturally" {
+    assert clock_text(0, true) == ""
+    assert clock_text(1_798_813_320_000, false) == "14:22"
+    assert date_text(1_798_813_320_000) == "2027-01-01"
+    assert span_text(3_725_000) == "01:02:05"
+    assert span_text(90_061_000) == "1d 01:01:01"
+    assert nice_step(9_800_000.0) == 2_000_000.0
+    assert nice_step(11_000_000.0) == 2_500_000.0
+}
+
+test "long histories are averaged without losing the ends" {
+    let past: Vec<u64> = []
+    let at: Vec<u64> = []
+    for i in 0..900u64 { past.push(1000); at.push(i * 1000) }
+    let line = squeeze(past, at, 0, 899_000, 62)
+    assert line.len() == 62
+    assert line[0].0 < 0.02 && line[61].0 > 0.98
+    for p in line { assert p.1 == 1000.0 }
+}

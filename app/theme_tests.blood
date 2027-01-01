@@ -18,7 +18,7 @@ test "every theme can be read" {
             assert contrast(c.text, back) >= 7.0
             for front in [c.muted, c.faint, c.accent, c.good, c.warn, c.bad, c.sent] { assert contrast(front, back) >= 4.5 }
         }
-        assert contrast(c.on_accent, c.accent) >= 4.5
+        assert contrast(c.on_accent, c.fill) >= 4.5
         // The window frame follows this flag, so it must match the colours.
         assert t.light == (brightness(c.pane) > 0.5)
     }
@@ -65,7 +65,8 @@ test "classic interface and BloodBox theme are independently persistent" {
     let a = App.start()
     assert !a.classic_ui
     let bloodbox = theme_index("bloodbox")
-    assert bloodbox > 0
+    assert bloodbox == 0
+    a.update(.PickTheme(theme_index("dusk")))
     a.update(.PickTheme(bloodbox))
     a.update(.PickInterface(true))
     assert a.settings_due

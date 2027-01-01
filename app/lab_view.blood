@@ -4,12 +4,12 @@ namespace tilebox.app
 priv fn lab_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let w = std.num.min(vp.w - 48.0, 1120.0)
     let x = (vp.w - w) / 2.0
-    let y = a.session_height() + 12.0
+    let y = if a.classic_ui { a.session_height() + 12.0 } else { MODERN_TOPBAR }
     let h = vp.h - y - 16.0
     let col_w = (w - 16.0) / 2.0
     v.col("lab", placed(x, y, w, h)) { mut v =>
         v.row("heading", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 12.0, h: .Fixed { pt: 48.0 } }) { mut v =>
-            button(mut v, c, "back", "Back to login", .Normal, .Fixed { pt: 128.0 }, .OpenLab)
+            if a.classic_ui { button(mut v, c, "back", "Back to login", .Normal, .Fixed { pt: 128.0 }, .OpenLab) }
             let title = ink(mut v, c.text, 23.0, ui.FACE_SEMIBOLD)
             v.text("title", "Router lab", title)
             v.space()

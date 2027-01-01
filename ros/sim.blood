@@ -169,7 +169,10 @@ pub fn Sim.office() -> Sim {
         "address=10.10.10.30|mac-address=00:11:32:AA:0C:7E|interface=vlan10-staff|status=reachable|dynamic=true|disabled=false"
         "address=203.0.113.17|mac-address=00:1B:54:C2:00:01|interface=ether1|status=reachable|dynamic=true|disabled=false"
     ])
-    s.seed("/ip/neighbor", ["interface=ether3|address=10.10.10.2|mac-address=48:A9:8A:33:01:10|identity=core-switch|platform=MikroTik|version=7.16.2|board=CRS326-24G-2S+"])
+    s.seed("/ip/neighbor", [
+        "interface=ether3|address=10.10.10.2|mac-address=48:A9:8A:33:01:10|identity=core-switch|platform=MikroTik|version=7.16.2|board=CRS326-24G-2S+"
+        "interface=ether4|address=10.10.10.4|mac-address=48:A9:8A:33:02:01|identity=branch-ap|platform=MikroTik|version=7.16.2|board=cAP ax"
+    ])
     s.seed("/ip/service", [
         "name=ssh|port=22|address=10.10.10.0/24|disabled=false", "name=www|port=80|disabled=true"
         "name=winbox|port=8291|address=10.10.10.0/24|disabled=false", "name=api|port=8728|address=10.10.10.0/24|disabled=false"
@@ -334,6 +337,11 @@ priv fn Sim.special(mut s: Sim, cmd: str, args: Record, tag: str, mut out: std.b
                 }
                 .Err(_) => trap(mut out, tag, if cmd == "/undo" { "nothing to undo" } else { "nothing to redo" })
             }
+        }
+        // Not a table, because saved labs list every table a router has.
+        "/system/routerboard/print" => {
+            push_sentence(mut out, ["!re", "=routerboard=true", "=model=RB5009UG+S+", "=serial-number=DEMO0A17F3C8", tag.clone()])
+            push_sentence(mut out, ["!done", tag.clone()])
         }
         "/system/reboot" | "/system/shutdown" | "/ip/dns/cache/flush" => push_sentence(mut out, ["!done", tag.clone()])
         "/console/inspect" => {

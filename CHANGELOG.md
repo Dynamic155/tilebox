@@ -1,3 +1,19 @@
+# BloodBox v0.7.0: redesign
+
+- New Modern look, with the crimson BloodBox theme as the default. Classic is still there under Settings > Interface.
+- Devices page: nearby routers and saved ones in one table, with search, filters, Saved, Recent and Groups, and the connection form beside it.
+- Title bar with session tabs, connection security and search. On Windows it shares a row with the window buttons.
+- Topology drawn as a map, from the router's routes, addresses, interfaces and neighbours.
+- Overview with serial number, memory and storage totals, and a traffic chart with a scale and clock times for any interface.
+- Interfaces show type, status, rates and a one minute chart. The log shows a level for each line.
+- New Operations workspace, and Home has four panes. Layouts that were never changed are updated; changed ones are kept.
+- Undo, redo, settings and disconnect are in the menu of the router card, top left.
+- Closing a tab disconnects it, unless a change is still waiting for the router.
+- Fixed: the traffic monitor lost a line after about two minutes.
+- Settings that still had the old default theme, Midnight, move to BloodBox once. Choose Midnight again to keep it.
+
+---
+
 # BloodBox v0.6.0 — Lab Studio preview
 
 - Persistent simulated topology: named routers, virtual switches, drag placement, synthetic links and link/node outage controls.

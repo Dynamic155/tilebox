@@ -22,10 +22,12 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
             if a.confirm is .Some(q) { confirm(q, c, mut v, vp) }
             if a.palette is .Some(t) { palette(a, t, c, mut v, vp) }
         } else {
-            if a.lab_open { lab_page(a, c, mut v, vp) } else { sign_in(a, c, mut v, vp) }
+            if !a.classic_ui { page_tabs(a, c, mut v, vp) }
+            if a.lab_open { lab_page(a, c, mut v, vp) } else if a.classic_ui { sign_in(a, c, mut v, vp) } else { devices_page(a, c, mut v, vp) }
         }
         if a.classic_ui { sessionbar(a, c, mut v, vp) } else { modern_sessionbar(a, c, mut v, vp) }
         if a.workspace_open && a.phase is .Online { workspace_panel(a, c, mut v, vp) }
+        if !a.classic_ui { hanging(a, c, mut v, vp) }
         if a.settings_open { settings_page(a, looks, c, mut v, vp) }
         toasts(a, c, mut v, vp)
     }
@@ -50,6 +52,7 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: '2' }, ctrl, .Do(.Go(1)))
     v.key(ui.KeyIn.Char { ch: '3' }, ctrl, .Do(.Go(2)))
     v.key(ui.KeyIn.Char { ch: '4' }, ctrl, .Do(.Go(3)))
+    v.key(ui.KeyIn.Char { ch: '5' }, ctrl, .Do(.Go(4)))
     v.key(ui.KeyIn.Left, alt, .FocusSide(.Left))
     v.key(ui.KeyIn.Right, alt, .FocusSide(.Right))
     v.key(ui.KeyIn.Up, alt, .FocusSide(.Above))
@@ -97,16 +100,15 @@ priv fn labelled(mut v: ui.View<Msg>, c: Colors, key: str, label: str, w: f32, b
 priv fn sign_in(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let busy = a.phase is .Connecting
     let w: f32 = 780.0
-    let requested: f32 = if a.secure { 565.0 } else { 500.0 }
-    let h = if a.classic_ui { requested } else { std.num.min(requested, vp.h - a.session_height() - 8.0) }
+    let h: f32 = if a.secure { 565.0 } else { 500.0 }
     let x = std.num.max((vp.w - w) / 2.0, 0.0)
     let y = std.num.max((vp.h - h) / 2.0, a.session_height())
     v.col("sign", placed(x, y, w, h)) { mut v =>
         let card = v.style(ui.Style { bg: .Some(c.pane), radius: 14.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
         v.row("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card }) { mut v =>
-            v.col("form", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, gap: if a.classic_ui { 14.0 } else { 11.0 }, pad: ui.Insets.xy(28.0, if a.classic_ui { 28.0 } else { 20.0 }) }) { mut v =>
+            v.col("form", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, gap: if a.secure { 11.0 } else { 14.0 }, pad: ui.Insets.xy(28.0, if a.secure { 20.0 } else { 28.0 }) }) { mut v =>
                 v.row("brand", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                    if a.classic_ui { logo(mut v, c, 34.0) } else { modern_mark(mut v, c) }
+                    logo(mut v, c, 34.0)
                     v.col("names", ui.Box { gap: 2.0 }) { mut v =>
                         let t = ink(mut v, c.text, 19.0, ui.FACE_SEMIBOLD)
                         v.text("name", "BloodBox", t)
@@ -255,17 +257,18 @@ priv fn topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
             logo(mut v, c, 20.0)
             line(mut v, "name", a.router_name(), SIDEBAR - 60.0, c.text, 14.0, ui.FACE_SEMIBOLD)
         }
-        let shown = if vp.w >= 1200.0 { std.num.min(a.spaces.len(), 4) } else { 0u64 }
+        let shown = if vp.w >= 1300.0 { std.num.min(a.spaces.len(), 5) } else if vp.w >= 1200.0 { std.num.min(a.spaces.len(), 4) } else { 0u64 }
         for i in 0..shown {
             let on = i == a.space
             let st = v.style(ui.Style {
-                radius: 7.0, pad: ui.Insets.xy(12.0, 5.0), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+                radius: 7.0, pad: ui.Insets.xy(6.0, 5.0), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
                 bg: .Some(if on { c.raised } else { c.desk }), color: .Some(if on { c.text } else { c.muted })
                 hover_bg: .Some(ui.Color.over_srgb(c.desk, c.text, 0.1))
             })
             v.button_box("space$i", a.spaces[i].name, .Fixed { pt: 88.0 }, .Fixed { pt: 28.0 }, st, .Do(.Go(i)))
         }
-        button(mut v, c, "spaces", "Workspaces", if a.space >= 4 || vp.w < 1200.0 { .Primary } else { .Normal }, .Fixed { pt: 106.0 }, .Workspaces)
+        if shown > 0 && shown == a.spaces.len() { icon_button(mut v, c, "spaces", "space", "Workspaces", false, .Workspaces) }
+        else { button(mut v, c, "spaces", "Workspaces", if a.space >= shown { .Primary } else { .Normal }, .Fixed { pt: 106.0 }, .Workspaces) }
         v.space()
         if a.demo is .Some(_) && vp.w >= 1200.0 { chip(mut v, c, "demo", "Lab simulation", c.warn) }
         icon_button(mut v, c, "undo", "undo", "Undo router history (not limited to BloodBox)", false, .Do(.Undo))
@@ -295,8 +298,9 @@ priv fn statusbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     for f in a.feeds { if !f.problem.is_empty() { problems += 1 } }
     let age = (a.now - std.num.min(a.now, a.last_reply)) / 1000
     let stale = problems > 0 || age >= 15
+    if !a.classic_ui { modern_statusbar(a, c, mut v, vp, problems, age); return }
     let h = a.status_height()
-    let bg = v.style(ui.Style { bg: .Some(if a.classic_ui { c.desk } else { c.pane }) })
+    let bg = v.style(ui.Style { bg: .Some(c.desk) })
     v.col("status", placed(0.0, vp.h - h, vp.w, h)) { mut v =>
         rule(mut v, c, "edge")
         v.row("info", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: h - 1.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: bg }) { mut v =>
@@ -387,12 +391,12 @@ priv fn desk(a: App, c: Colors, mut v: ui.View<Msg>) {
                 let on = t.pane == focus
                 let moving = a.drag is .Some(g) && g.pane == t.pane
                 let st = v.style(ui.Style {
-                    bg: .Some(c.pane), radius: if a.classic_ui { 10.0 } else { 6.0 }, border_w: 1.0, clip_children: true
-                    border: .Some(if on { c.accent } else { c.line }), opacity: if moving { 0.55 } else { 1.0 }
+                    bg: .Some(c.pane), radius: if a.classic_ui { 10.0 } else { 8.0 }, border_w: 1.0, clip_children: true
+                    border: .Some(if on { c.accent } else if a.classic_ui { c.line } else { ui.Color.over_srgb(c.line, c.text, 0.05) }), opacity: if moving { 0.55 } else { 1.0 }
                 })
                 v.col("box", ui.Box { w: .Fixed { pt: t.area.w }, h: .Fixed { pt: t.area.h }, style: st }) { mut v =>
                     // Tiny tiles remain safe and useful instead of calculating negative body sizes.
-                    if t.area.w < 190.0 || t.area.h < if a.classic_ui { 100.0 } else { 155.0 } {
+                    if t.area.w < 190.0 || t.area.h < 100.0 {
                         let label = a.screens[a.panes[p].screen].title
                         v.col("small", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
                             let st = ink(mut v, c.muted, 11.5, ui.FACE_MEDIUM)
@@ -495,8 +499,8 @@ priv fn pane_body(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.
         .Log => log(a, p, room, c, mut v)
         .Command => command(a, p, room, c, mut v)
         .Menus => browser(a, p, room, c, mut v)
-        .Topology => topology(a, room, c, mut v)
-        .Monitor => monitor(a, room, c, mut v)
+        .Topology => { if a.classic_ui { topology(a, room, c, mut v) } else { topology_map(a, room, c, mut v) } }
+        .Monitor => { if a.classic_ui { monitor(a, room, c, mut v) } else { modern_monitor(a, room, c, mut v) } }
         .Backups => backups(a, room, c, mut v)
         .Inspection => inspector(a, room, c, mut v)
     }
@@ -665,24 +669,28 @@ priv fn legend(mut v: ui.View<Msg>, c: Colors, key: str, label: str, value: str,
     }
 }
 
+priv fn shows(k: Column, classic: bool) -> bool {
+    match k.shell { .Both => true, .Classic => classic, .Modern => !classic }
+}
+
 /// The columns that fit in `width`, with the space each gets.
-priv fn columns(s: Screen, width: f32) -> Vec<(u64, f32)> {
+priv fn columns(s: Screen, width: f32, classic: bool) -> Vec<(u64, f32)> {
     let limit: u32 = 9
     let total: f32 = 0.0
     while limit > 0 {
         total = 0.0
-        for k in s.columns { if k.rank <= limit { total += k.width + 10.0 } }
+        for k in s.columns { if shows(k, classic) && k.rank <= limit { total += k.width + 10.0 } }
         if total <= width { break }
         limit -= 1
     }
     if limit == 0 {
         total = 0.0
-        for k in s.columns { if k.rank == 0 { total += k.width + 10.0 } }
+        for k in s.columns { if shows(k, classic) && k.rank == 0 { total += k.width + 10.0 } }
     }
     let scale = width / total
     let out: Vec<(u64, f32)> = []
     for i in 0..s.columns.len() {
-        if s.columns[i].rank <= limit { out.push((i, (s.columns[i].width + 10.0) * scale - 10.0)) }
+        if shows(s.columns[i], classic) && s.columns[i].rank <= limit { out.push((i, (s.columns[i].width + 10.0) * scale - 10.0)) }
     }
     out
 }
@@ -720,25 +728,30 @@ priv fn table(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View
         return
     }
     let rows = a.rows_of(p)
-    let cols = columns(s, room.w - 24.0 - 16.0)
+    // Interfaces have a picture of the port where other tables have a dot.
+    let lead: f32 = if a.classic_ui { 28.0 } else if x.screen == INTERFACES { 46.0 } else { 34.0 }
+    let head_h: f32 = if a.classic_ui { 28.0 } else { 36.0 }
+    let row_h: f32 = if a.classic_ui { ROW } else { 39.0 }
+    let cols = columns(s, room.w - lead - 12.0, a.classic_ui)
     let chosen = a.row_by_id(x.screen, x.selected)
     let bar: f32 = if chosen is .Some(_) { 47.0 } else { 0.0 }
-    let header = if a.classic_ui { c.pane } else { c.raised }
+    let header = c.pane
     let header_style = v.style(ui.Style { bg: .Some(header) })
-    v.row("cols", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 12.0, bottom: 0.0 }, style: header_style }) { mut v =>
+    v.row("cols", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: head_h }, align: .Center, gap: 10.0, pad: ui.Insets { left: lead, top: 0.0, right: 12.0, bottom: 0.0 }, style: header_style }) { mut v =>
         for k in cols {
             let sorted = x.sort is .Some(o) && o == k.0
             let st = v.style(ui.Style {
-                color: .Some(if sorted { c.accent } else if a.classic_ui { c.faint } else { c.muted }), hover_color: .Some(c.text), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                color: .Some(if sorted { c.accent } else if a.classic_ui { c.faint } else { c.text }), hover_color: .Some(c.text), font: ui.Font.sized(if a.classic_ui { 11.5 } else { 12.5 }, ui.FACE_MEDIUM)
                 bg: .Some(header), hover_bg: .Some(header), pressed_bg: .Some(header), pad: ui.Insets.zero()
             })
             let mark = if !sorted { "" } else if x.descending { " ↓" } else { " ↑" }
             v.button_box("c${k.0}", "${s.columns[k.0].label}$mark", .Fixed { pt: k.1 }, .Fixed { pt: 20.0 }, st, .Sort(id, k.0))
         }
     }
-    let high = std.num.max(room.h - 28.0 - bar, ROW)
+    if !a.classic_ui { rule(mut v, c, "cols-edge") }
+    let high = std.num.max(room.h - head_h - if a.classic_ui { 0.0 } else { 1.0 } - bar, row_h)
     let first = std.num.min(x.scroll.to_u64(), rows.len())
-    let last = std.num.min(first + (high / ROW).to_u64() + 1, rows.len())
+    let last = std.num.min(first + (high / row_h).to_u64() + 1, rows.len())
     let clip = v.style(ui.Style { clip_children: true })
     v.col("rows", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: high }, style: clip }) { mut v =>
         v.on_input { move e =>
@@ -755,12 +768,12 @@ priv fn table(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View
             let r = feed.rows[rows[n]]
             let key = r.get(".id")
             let on = !key.is_empty() && key == x.selected
-            let row_bg = if !a.classic_ui && n % 2 == 1 { ui.Color.over_srgb(c.pane, c.raised, 0.45) } else { c.pane }
+            let row_bg = c.pane
             let st = v.style(ui.Style {
                 bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.17) } else { row_bg })
                 hover_bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.22) } else { ui.Color.over_srgb(row_bg, c.text, 0.05) })
             })
-            v.row(if key.is_empty() { "x${rows[n]}" } else { "r$key" }, ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: ROW }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.row(if key.is_empty() { "x${rows[n]}" } else { "r$key" }, ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: if a.classic_ui { ROW } else { row_h - 1.0 } }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: if a.classic_ui { 10.0 } else { 0.0 }, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
                 v.on_click(.Pick(id, key.clone()))
                 v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
                     match e.kind {
@@ -769,17 +782,23 @@ priv fn table(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View
                     }
                 }
                 let (tone, _word) = state_of(x.screen, r)
-                dot(mut v, "state", if r.is_on("disabled") { c.line } else { c.tone(tone) })
+                if !a.classic_ui {
+                    let rail = v.style(ui.Style { bg: .Some(if on { c.accent } else { row_bg.with_alpha(0.0) }) })
+                    v.rect("rail", ui.Box { w: .Fixed { pt: if x.screen == INTERFACES { 4.0 } else { 6.0 } }, h: .Fixed { pt: row_h - 1.0 }, style: rail })
+                }
+                if !a.classic_ui && x.screen == INTERFACES { glyph(mut v, "port", port_icon(r), 22.0, if r.is_on("disabled") { c.faint } else { c.text }) }
+                else { dot(mut v, "state", if r.is_on("disabled") { c.line } else { c.tone(tone) }) }
                 let dim = r.is_on("disabled")
                 for k in cols { cell_view(a, s.columns[k.0], r, k.1, dim, c, mut v) }
             }
+            if !a.classic_ui { rule(mut v, c, "line$n") }
         }
     }
     if chosen is .Some(i) { actions(a, x, feed.rows[i], room, c, mut v) }
 }
 
 priv fn cell_view(a: App, k: Column, r: tilebox.ros.Record, w: f32, dim: bool, c: Colors, mut v: ui.View<Msg>) {
-    let quiet = if dim { c.faint } else { c.muted }
+    let quiet = if dim { c.faint } else if a.classic_ui { c.muted } else { c.text }
     let strong = if dim { c.faint } else { c.text }
     match k.look {
         .Plain => line(mut v, k.key, cell(r, k.key), w, if k.rank == 0 { strong } else { quiet }, 13.0, ui.FACE_REGULAR)
@@ -791,8 +810,24 @@ priv fn cell_view(a: App, k: Column, r: tilebox.ros.Record, w: f32, dim: bool, c
                 if !word.is_empty() {
                     let tone = tag_tone(word)
                     let short = if word == "fasttrack-connection" { "fasttrack" } else { word }
-                    chip(mut v, c, "chip", short, if dim { c.faint } else { c.tone(tone) })
+                    chip(mut v, c, "chip", short, if dim { c.faint } else if tone is .Info && !a.classic_ui { c.sent } else { c.tone(tone) })
                 }
+            }
+        }
+        .Status => {
+            let word = link_state(r)
+            v.row(k.key, ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 7.0 }) { mut v =>
+                dot(mut v, "d", if word == "up" { c.good } else if word == "down" { c.warn } else { c.faint })
+                line(mut v, "t", word, w - 16.0, quiet, 13.0, ui.FACE_REGULAR)
+            }
+        }
+        .Rx | .Tx => {
+            let up = r.is_on("running") && a.traffic_of(r.get("name")) is .Some(_)
+            line(mut v, k.key, if up { rate_text(a.rate_of(r, k.key)) } else { "" }, w, quiet, 13.0, ui.FACE_REGULAR)
+        }
+        .Spark => {
+            v.row(k.key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                if r.is_on("running") && a.traffic_of(r.get("name")) is .Some(i) { spark(mut v, c, "g", w, 26.0, a.traffic[i]) }
             }
         }
         .Traffic => {
@@ -837,6 +872,71 @@ priv fn actions(a: App, x: Pane, r: tilebox.ros.Record, room: tilebox.tile.Area,
     }
 }
 
+/// A picture for the kind of interface.
+priv fn port_icon(r: tilebox.ros.Record) -> str {
+    let name = r.get("name")
+    match r.get("type") {
+        "vlan" => "layers"
+        "bridge" | "bond" => "tree"
+        "ether" => if name.starts_with("sfp") || name.starts_with("qsfp") { "cage" } else { "jack" }
+        "wlan" | "wifi" => "wifi"
+        "lte" => "tower"
+        "wg" | "l2tp-out" | "ovpn-out" | "sstp-out" | "pptp-out" | "eoip" | "gre-tunnel" => "lock"
+        _ => "plug"
+    }
+}
+
+/// How serious a log line is, as its icon, word and tone.
+pub fn log_level(topics: str) -> (str, str, Tone) {
+    if topics.contains("critical") { return ("warning", "critical", .Bad) }
+    if topics.contains("error") { return ("warning", "error", .Bad) }
+    if topics.contains("warning") { return ("warning", "warning", .Warn) }
+    if topics.contains("debug") { return ("about", "debug", .Quiet) }
+    ("about", "info", .Good)
+}
+
+priv fn modern_log(a: App, rows: Vec<u64>, x: Pane, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
+    let feed = a.feeds[LOG]
+    let id = x.id
+    let step: f32 = 32.0
+    let high = std.num.max(room.h - 35.0, step)
+    let first = std.num.min(x.scroll.to_u64(), rows.len() - 1)
+    let count = std.num.min((high / step).to_u64() + 1, rows.len() - first)
+    let topics = room.w > 620.0
+    let taken: f32 = 16.0 + 82.0 + 104.0 + if topics { 150.0 } else { 0.0 } + 12.0
+    v.row("labels", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        line(mut v, "time", "Time", 72.0, c.text, 12.5, ui.FACE_MEDIUM)
+        line(mut v, "level", "Level", 94.0, c.text, 12.5, ui.FACE_MEDIUM)
+        if topics { line(mut v, "topic", "Topics", 140.0, c.text, 12.5, ui.FACE_MEDIUM) }
+        line(mut v, "message", "Message", 90.0, c.text, 12.5, ui.FACE_MEDIUM)
+    }
+    rule(mut v, c, "edge")
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("rows", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: high }, style: clip }) { mut v =>
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, precise, .. } => ui.Reply.Send(Msg.Scroll(id, if precise { dy } else { dy * 1.5 }))
+                _ => ui.Reply.Pass
+            }
+        }
+        for k in 0..count {
+            let r = feed.rows[rows[rows.len() - 1 - first - k]]
+            let (icon, word, tone) = log_level(r.get("topics"))
+            let color = c.tone(tone)
+            v.row("l${r.get(".id")}", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: step - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                line(mut v, "t", r.get("time"), 72.0, c.text, 12.5, ui.FACE_REGULAR)
+                v.row("level", ui.Box { w: .Fixed { pt: 94.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                    glyph(mut v, "i", icon, 16.0, color)
+                    chip(mut v, c, "w", word, color)
+                }
+                if topics { line(mut v, "k", r.get("topics"), 140.0, c.muted, 12.5, ui.FACE_REGULAR) }
+                line(mut v, "m", r.get("message"), std.num.max(room.w - taken, 40.0), c.text, 12.5, ui.FACE_REGULAR)
+            }
+            rule(mut v, c, "e$k")
+        }
+    }
+}
+
 pub fn log_tone(topics: str) -> Tone {
     if topics.contains("error") || topics.contains("critical") { return .Bad }
     if topics.contains("warning") { return .Warn }
@@ -853,21 +953,11 @@ priv fn log(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View<M
         message(mut v, c, room, if !feed.loaded { "Reading the log" } else if x.filter.is_empty() { "The log is empty" } else { "Nothing matches" }, "")
         return
     }
-    let step: f32 = if a.classic_ui { 25.0 } else { 28.0 }
-    let head: f32 = if a.classic_ui { 0.0 } else { 28.0 }
-    let body_h = std.num.max(room.h - head, step)
+    if !a.classic_ui { modern_log(a, rows, x, room, c, mut v); return }
+    let step: f32 = 25.0
+    let body_h = std.num.max(room.h, step)
     let first = std.num.min(x.scroll.to_u64(), rows.len() - 1)
     let count = std.num.min((std.num.max(body_h - 8.0, 0.0) / step).to_u64() + 1, rows.len() - first)
-    if !a.classic_ui {
-        let h = v.style(ui.Style { bg: .Some(c.raised) })
-        v.row("labels", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: head }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: h }) { mut v =>
-            v.rect("gap", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 1.0 } })
-            line(mut v, "time", "Time", 64.0, c.muted, 11.5, ui.FACE_MEDIUM)
-            if room.w > 480.0 { line(mut v, "topic", "Topic", 120.0, c.muted, 11.5, ui.FACE_MEDIUM) }
-            let t = ink(mut v, c.muted, 11.5, ui.FACE_MEDIUM)
-            v.text("message", "Message", t)
-        }
-    }
     let clip = v.style(ui.Style { clip_children: true })
     v.col("rows", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: body_h }, style: clip, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
         v.on_input { move e =>
@@ -880,7 +970,7 @@ priv fn log(a: App, p: u64, room: tilebox.tile.Area, c: Colors, mut v: ui.View<M
         for k in 0..count {
             let r = feed.rows[rows[rows.len() - 1 - first - k]]
             let tone = log_tone(r.get("topics"))
-            let bg = v.style(ui.Style { bg: .Some(if !a.classic_ui && k % 2 == 1 { ui.Color.over_srgb(c.pane, c.raised, 0.45) } else { c.pane }) })
+            let bg = v.style(ui.Style { bg: .Some(c.pane) })
             v.row("l${r.get(".id")}", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: step }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: bg }) { mut v =>
                 dot(mut v, "d", if tone is .Quiet { c.line } else { c.tone(tone) })
                 line(mut v, "t", r.get("time"), 64.0, c.faint, 12.0, ui.FACE_REGULAR)
@@ -949,17 +1039,20 @@ priv fn scrim(mut v: ui.View<Msg>, vp: ui.Size, key: str, body: (mut ui.View<Msg
     v.stack(key, ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v =>
         // A layer over the whole window blocks the keys declared outside it, so Escape goes here too.
         v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
-    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewSession)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewSession)
         body(mut v)
     }
 }
 
 priv fn drawer(mut v: ui.View<Msg>, c: Colors, vp: ui.Size, key: str, title: str, body: (mut ui.View<Msg>) -> ()) {
     let w: f32 = 380.0
+    // Below the title bar, whose right end belongs to the window buttons on Windows.
+    let top = MODERN_SESSIONBAR
+    let h = vp.h - top - 12.0
     scrim(mut v, vp, key) { mut v =>
-        v.col("at", placed(vp.w - w - 12.0, 12.0, w, vp.h - 24.0)) { mut v =>
+        v.col("at", placed(vp.w - w - 12.0, top, w, h)) { mut v =>
             let st = v.style(ui.Style { overlay: true, bg: .Some(c.pane), radius: 12.0, border_w: 1.0, border: .Some(c.line), clip_children: true })
-            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: vp.h - 24.0 }, style: st }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
                 v.row("head", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
                     line(mut v, "t", title, 300.0, c.text, 16.0, ui.FACE_SEMIBOLD)
                     v.space()
@@ -1339,7 +1432,7 @@ priv fn toasts(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
 /// The settings page.
 priv fn settings_page(a: App, looks: Vec<Theme>, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let w = std.num.min(810.0, vp.w - 32.0)
-    let h = std.num.min(730.0, vp.h - 40.0)
+    let h = std.num.min(760.0, vp.h - MODERN_SESSIONBAR * 2.0)
     let cols = if w >= 780.0 { 4u64 } else if w >= 590.0 { 3u64 } else { 2u64 }
     scrim(mut v, vp, "settings") { mut v =>
         v.col("at", placed((vp.w - w) / 2.0, (vp.h - h) / 2.0, w, h)) { mut v =>
@@ -1389,11 +1482,11 @@ priv fn theme_card(t: Theme, i: u64, on: bool, c: Colors, mut v: ui.View<Msg>) {
         radius: 10.0, border_w: 2.0, border: .Some(if on { c.accent } else { c.line }), hover_border: .Some(if on { c.accent } else { c.faint })
         bg: .Some(c.raised), clip_children: true
     })
-    v.col_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 156.0 }, style: st }) { mut v =>
+    v.col_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 136.0 }, style: st }) { mut v =>
         v.on_click(.PickTheme(i))
         v.describe_click_label(if on { "${t.name} theme, in use" } else { "Use the ${t.name} theme" })
         let back = v.style(ui.Style { bg: .Some(k.desk) })
-        v.row("art", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 96.0 }, gap: 6.0, style: back, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.row("art", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 80.0 }, gap: 6.0, style: back, pad: ui.Insets.all(10.0) }) { mut v =>
             v.col("menu", ui.Box { w: .Fixed { pt: 28.0 }, gap: 6.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                 bar(mut v, "a", 26.0, 5.0, k.accent)
                 bar(mut v, "b", 20.0, 5.0, k.faint)
@@ -1403,7 +1496,7 @@ priv fn theme_card(t: Theme, i: u64, on: bool, c: Colors, mut v: ui.View<Msg>) {
             mini(k, "one", 56.0, true, mut v)
             mini(k, "two", 54.0, false, mut v)
         }
-        v.row("name", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 58.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 52.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.col("t", ui.Box { w: .Fixed { pt: 122.0 }, gap: 2.0 }) { mut v =>
                 line(mut v, "n", t.name, 122.0, c.text, 13.0, ui.FACE_SEMIBOLD)
                 line(mut v, "a", t.about, 122.0, c.muted, 11.0, ui.FACE_REGULAR)
@@ -1422,11 +1515,11 @@ priv fn bar(mut v: ui.View<Msg>, key: str, w: f32, h: f32, color: ui.Color) {
 /// One pane of the picture on a theme card.
 priv fn mini(k: Colors, key: str, w: f32, focused: bool, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(k.pane), radius: 5.0, border_w: 1.0, border: .Some(if focused { k.accent } else { k.line }) })
-    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 76.0 }, gap: 7.0, style: st, pad: ui.Insets.all(8.0) }) { mut v =>
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 60.0 }, gap: 7.0, style: st, pad: ui.Insets.all(8.0) }) { mut v =>
         bar(mut v, "title", w * 0.5, 5.0, k.text)
-        for n in 0..4u64 {
+        for n in 0..3u64 {
             v.row_ix(n, ui.Box { gap: 5.0, align: .Center }) { mut v =>
-                bar(mut v, "dot", 5.0, 5.0, if n == 3 { k.bad } else if n == 2 { k.warn } else { k.good })
+                bar(mut v, "dot", 5.0, 5.0, if n == 2 { k.bad } else if n == 1 { k.warn } else { k.good })
                 bar(mut v, "row", w * if n % 2 == 0 { 0.48 } else { 0.36 }, 4.0, k.muted)
             }
         }

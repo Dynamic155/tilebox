@@ -34,7 +34,7 @@ test "lab presets are independent and scoped away from other fixture layouts" {
     b.update(.LabPreset("clean"))
     b.pump_demo()
     b.pump_demo()
-    assert b.spaces.len() == 4
+    assert b.spaces.len() == 5
     assert b.demo is .Some(_)
     assert a.demo is .Some(_)
     for l in a.layouts { if l.demo { assert l.preset == "branch" } }

@@ -1,98 +1,265 @@
-/// Operations shell. The classic shell is retained in view.blood; both use the same App,
-/// feeds, actions and tiling tree. Appearance does not change router state.
+/// The modern shell: title bar with session tabs, workspace bar, sidebar, panes and overview. The
+/// classic shell is in view.blood. Both show the same App, so switching keeps every session.
 namespace tilebox.app
 
-priv fn modern_mark(mut v: ui.View<Msg>, c: Colors) {
-    let main = v.style(ui.Style { bg: .Some(c.accent), radius: 2.0 })
-    let light = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c.pane, c.accent, 0.7)), radius: 2.0 })
-    v.row("mark", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, gap: 3.0 }) { mut v =>
-        v.rect("primary", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 24.0 }, style: main })
-        v.col("tiles", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 24.0 }, gap: 3.0 }) { mut v =>
-            v.rect("upper", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 10.0 }, style: light })
-            v.rect("lower", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, style: main })
+/// Room for the window buttons, which Windows draws over the right end of the title bar.
+pub fn title_right() -> f32 { if std.os.target() is .Windows { 146.0 } else { 12.0 } }
+
+/// Room for the window buttons of a Mac, at the left end.
+pub fn title_left() -> f32 { if std.os.target() is .MacOs { 72.0 } else { 0.0 } }
+
+priv const BRAND: f32 = 146.0
+pub const CLASSIC_TAB: f32 = 148.0
+
+/// Where things are in the modern title bar.
+priv struct Strip { tabs: f32, tab: f32, count: u64, plus: f32, badge: f32, find: f32, find_w: f32 }
+
+pub fn App.strip(a: App) -> Strip {
+    let online = a.phase is .Online
+    let find_w: f32 = if !online { 0.0 } else if a.w >= 1240.0 { 330.0 } else { 210.0 }
+    let find = a.w - title_right() - find_w
+    let badge = if online && a.w >= 1120.0 { find - 156.0 } else { find }
+    let tabs = title_left() + BRAND + 12.0
+    // One signed-out session needs no tab.
+    let count = if online || a.tabs.len() > 1 { a.tabs.len() } else { 0 }
+    let room = badge - tabs - 52.0
+    let tab = if count == 0 { 0.0 } else { std.num.clamp(room / count.to_f32() - 6.0, 64.0, 132.0) }
+    Strip { tabs, tab, count, plus: tabs + (tab + 6.0) * count.to_f32(), badge, find, find_w }
+}
+
+/// Parts of the title bar that take clicks, as `x y w h`. The rest drags the window on Windows.
+pub fn App.title_spots(a: App) -> Vec<(f32, f32, f32, f32)> {
+    let high = a.session_height()
+    let layer = a.settings_open || a.workspace_open || a.menu is .Some(_) || a.sheet is .Some(_) || a.detail is .Some(_) || a.confirm is .Some(_) || a.palette is .Some(_)
+    if layer { return [(0.0, 0.0, a.w, high)] }
+    if a.classic_ui { return [(title_left() + 8.0, 0.0, CLASSIC_TAB * a.tabs.len().to_f32() + 120.0, high)] }
+    let s = a.strip()
+    let out: Vec<(f32, f32, f32, f32)> = []
+    if s.count > 0 { out.push((s.tabs, 6.0, s.plus + 34.0 - s.tabs, 36.0)) }
+    if s.find_w > 0.0 { out.push((s.find, 6.0, s.find_w, 36.0)) }
+    out
+}
+
+priv fn modern_mark(mut v: ui.View<Msg>, c: Colors, size: f32) {
+    let st = v.style(ui.Style { bg: .Some(c.accent), radius: 1.5 })
+    let one = (size - 3.0) / 2.0
+    v.col("mark", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, gap: 3.0 }) { mut v =>
+        for r in 0..2u64 {
+            v.row_ix(r, ui.Box { gap: 3.0 }) { mut v =>
+                v.rect("a", ui.Box { w: .Fixed { pt: one }, h: .Fixed { pt: one }, style: st })
+                v.rect("b", ui.Box { w: .Fixed { pt: one }, h: .Fixed { pt: one }, style: st })
+            }
         }
     }
 }
 
+priv fn upright(mut v: ui.View<Msg>, c: Colors, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(c.line) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: h }, style: st })
+}
+
+/// A thin line `w` wide.
+priv fn flat(mut v: ui.View<Msg>, c: Colors, key: str, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(c.line) })
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// A button with an optional icon before its label.
+priv fn press(mut v: ui.View<Msg>, c: Colors, key: str, icon: str, label: str, kind: Kind, w: ui.Sizing, h: f32, move msg: Msg) {
+    let (bg, fg, edge): (ui.Color, ui.Color, ui.Color) = match kind {
+        .Primary => (c.fill, c.on_accent, c.fill)
+        .Normal => (c.pane, c.text, ui.Color.over_srgb(c.line, c.text, 0.14))
+        .Ghost => (c.desk.with_alpha(0.0), c.text, c.desk.with_alpha(0.0))
+        .Danger => (ui.Color.over_srgb(c.pane, c.bad, 0.16), c.bad, ui.Color.over_srgb(c.pane, c.bad, 0.4))
+    }
+    let base = if kind is .Ghost { c.desk } else { bg }
+    let st = v.style(ui.Style {
+        radius: 6.0, bg: .Some(bg), border_w: 1.0, border: .Some(edge), pad: ui.Insets.xy(10.0, 0.0)
+        hover_bg: .Some(ui.Color.over_srgb(base, c.text, 0.1)), pressed_bg: .Some(ui.Color.over_srgb(base, c.text, 0.18))
+    })
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        if !icon.is_empty() { glyph(mut v, "i", icon, 16.0, fg) }
+        let t = ink(mut v, fg, 13.0, if kind is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        v.text("t", label, t)
+    }
+}
+
+/// A bordered button that opens a menu.
+priv fn press_menu(mut v: ui.View<Msg>, c: Colors, key: str, icon: str, label: str, w: f32, h: f32, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 6.0, bg: .Some(c.pane), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.14)), pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(ui.Color.over_srgb(c.pane, c.text, 0.1))
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        glyph(mut v, "i", icon, 16.0, c.text)
+        line(mut v, "t", label, w - 72.0, c.text, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        glyph(mut v, "more", "down", 13.0, c.text)
+    }
+}
+
+/// A tab with a coloured edge below when it is the current one.
+priv fn tab_style(mut v: ui.View<Msg>, c: Colors, on: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if on { ui.Color.over_srgb(c.desk, c.accent, 0.2) } else { c.desk }), radius: 6.0, clip_children: true
+        hover_bg: .Some(if on { ui.Color.over_srgb(c.desk, c.accent, 0.26) } else { ui.Color.over_srgb(c.desk, c.text, 0.07) })
+    })
+}
+
 priv fn modern_sessionbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
-    let st = v.style(ui.Style { bg: .Some(c.pane) })
-    let n = std.num.max(a.tabs.len(), 1).to_f32()
-    let available = vp.w - MODERN_SIDEBAR - 56.0
-    let tab_w = std.num.clamp((available - n * 6.0) / n, 92.0, 174.0)
-    v.col("sessions-modern", placed(0.0, 0.0, vp.w, MODERN_SESSIONBAR)) { mut v =>
-        v.row("strip", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: MODERN_SESSIONBAR - 1.0 }, gap: 6.0, align: .Center, style: st }) { mut v =>
-            v.row("brand", ui.Box { w: .Fixed { pt: MODERN_SIDEBAR }, h: .Fixed { pt: MODERN_SESSIONBAR - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                modern_mark(mut v, c)
-                let mark = ink(mut v, c.text, 16.0, ui.FACE_SEMIBOLD)
-                v.text("name", "BloodBox", mark)
-            }
-            for t in a.tabs {
-                let on = t.id == a.session_id
-                let tab = v.style(ui.Style {
-                    bg: .Some(if on { c.raised } else { c.pane }), hover_bg: .Some(c.raised)
-                    border_w: 1.0, border: .Some(if on { c.accent } else { c.line }), radius: 5.0
-                    pad: ui.Insets.xy(7.0, 0.0)
-                })
-                v.row("tab${t.id}", ui.Box { w: .Fixed { pt: tab_w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 5.0, style: tab }) { mut v =>
-                    v.on_click(.SwitchSession(t.id))
-                    v.describe_click_label("Switch to ${t.title}")
+    let s = a.strip()
+    let high = MODERN_SESSIONBAR
+    let back = v.style(ui.Style { bg: .Some(c.desk) })
+    v.col("sessions-modern", placed(0.0, 0.0, vp.w, high)) { mut v =>
+        v.rect("back", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: high - 1.0 }, style: back })
+        rule(mut v, c, "line")
+    }
+    v.col("brand", placed(title_left(), 0.0, BRAND, high - 1.0)) { mut v =>
+        v.row("in", ui.Box { w: .Fixed { pt: BRAND }, h: .Fixed { pt: high - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            modern_mark(mut v, c, 19.0)
+            let t = ink(mut v, c.text, 16.5, ui.FACE_SEMIBOLD)
+            v.text("name", "BloodBox", t)
+            v.space()
+            if s.count > 0 { upright(mut v, c, "edge", 22.0) }
+        }
+    }
+    for i in 0..s.count {
+        let t = a.tabs[i]
+        let on = t.id == a.session_id
+        v.col("tab${t.id}", placed(s.tabs + (s.tab + 6.0) * i.to_f32(), 7.0, s.tab, 34.0)) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(if on { ui.Color.over_srgb(c.desk, c.accent, 0.2) } else { c.pane }), radius: 6.0, clip_children: true
+                border_w: 1.0, border: .Some(if on { ui.Color.over_srgb(c.desk, c.accent, 0.45) } else { c.line }), hover_bg: .Some(ui.Color.over_srgb(c.pane, if on { c.accent } else { c.text }, if on { 0.28 } else { 0.08 }))
+            })
+            v.col("box", ui.Box { w: .Fixed { pt: s.tab }, h: .Fixed { pt: 34.0 }, style: st }) { mut v =>
+                v.on_click(.SwitchSession(t.id))
+                v.describe_click_label("Switch to ${t.title}")
+                v.row("in", ui.Box { w: .Fixed { pt: s.tab - 2.0 }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 7.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
                     dot(mut v, "state", if t.phase is .Online { c.good } else if t.phase is .Connecting { c.warn } else { c.faint })
-                    line(mut v, "title", t.title, tab_w - 62.0, if on { c.text } else { c.muted }, 12.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                    line(mut v, "title", t.title, std.num.max(s.tab - 62.0, 8.0), if on { c.text } else { c.muted }, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
                     v.space()
-                    icon_button(mut v, c, "close", "xmark", "Close session", false, .CloseSession(t.id))
+                    icon_button(mut v, c, "close", "xmark", "Close ${t.title}", on, .CloseSession(t.id))
+                }
+                let under = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.pane.with_alpha(0.0) }) })
+                v.rect("under", ui.Box { w: .Fixed { pt: s.tab - 2.0 }, h: .Fixed { pt: 2.0 }, style: under })
+            }
+        }
+    }
+    if s.count > 0 {
+        v.col("new", placed(s.plus, 8.0, 32.0, 32.0)) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 6.0, hover_bg: .Some(ui.Color.over_srgb(c.pane, c.text, 0.1)) })
+            v.row("b", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.NewSession)
+                v.describe_click_label("Connect to another router")
+                glyph(mut v, "i", "plus", 16.0, c.text)
+            }
+        }
+    }
+    if !(a.phase is .Online) { return }
+    if s.badge < s.find {
+        let (icon, word, color) = transport(a, c)
+        v.col("badge", placed(s.badge, 0.0, 150.0, high - 1.0)) { mut v =>
+            v.row("in", ui.Box { w: .Fixed { pt: 150.0 }, h: .Fixed { pt: high - 1.0 }, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+                glyph(mut v, "i", icon, 17.0, color)
+                let t = ink(mut v, color, 13.0, ui.FACE_MEDIUM)
+                v.text("t", word, t)
+            }
+        }
+    }
+    v.col("search", placed(s.find, 8.0, s.find_w, 32.0)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.12)), hover_border: .Some(c.faint), radius: 6.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+        v.row("box", ui.Box { w: .Fixed { pt: s.find_w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0, style: st }) { mut v =>
+            v.on_click(.Palette)
+            v.describe_click_label("Open or run anything")
+            glyph(mut v, "i", "search", 17.0, c.muted)
+            line(mut v, "t", "Open or run anything", s.find_w - 104.0, c.muted, 13.0, ui.FACE_REGULAR)
+            v.space()
+            let key = v.style(ui.Style { bg: .Some(c.raised), radius: 4.0, border_w: 1.0, border: .Some(c.line), pad: ui.Insets.xy(6.0, 2.0), color: .Some(c.muted), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
+            v.text("k", if std.os.target() is .MacOs { "⌘ K" } else { "Ctrl K" }, key)
+        }
+    }
+}
+
+/// How the connection is protected, for the title bar and the status bar.
+priv fn transport(a: App, c: Colors) -> (str, str, ui.Color) {
+    if a.demo is .Some(_) { ("flask", "Simulated router", c.muted) }
+    else if a.tls_verified { ("guard.ok", "API-SSL verified", c.good) }
+    else { ("warning", "Not encrypted", c.warn) }
+}
+
+priv fn space_icon(name: str) -> str {
+    match name { "Home" => "home", "Network" => "tree", "Firewall" => "guard", "Operations" => "layers", "Lab" => "flask", _ => "layout" }
+}
+
+priv fn modern_topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let w = vp.w - MODERN_SIDEBAR
+    let font = ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    v.col("workbar", placed(MODERN_SIDEBAR, MODERN_SESSIONBAR, w, WORKBAR)) { mut v =>
+        let back = v.style(ui.Style { bg: .Some(c.desk) })
+        v.row("tools", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: WORKBAR - 1.0 }, align: .Center, gap: 4.0, style: back, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let room = w - 272.0
+            let used: f32 = 0.0
+            let hidden: u64 = 0
+            for i in 0..a.spaces.len() {
+                let on = i == a.space
+                let name = fit(mut v, a.spaces[i].name, 120.0, font)
+                let wide = v.measure_text(name, font) + 50.0
+                // The current workspace is always there, whatever else fits.
+                let mine = if on || i > a.space { 0.0 } else { v.measure_text(a.spaces[a.space].name, font) + 54.0 }
+                if used + wide + mine > room && !on { hidden += 1; continue }
+                used += wide + 4.0
+                v.col("workspace$i", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 38.0 }, style: tab_style(mut v, c, on) }) { mut v =>
+                    v.on_click(.Do(.Go(i)))
+                    v.describe_click_label("Go to ${a.spaces[i].name}")
+                    v.row("in", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, gap: 9.0 }) { mut v =>
+                        glyph(mut v, "i", space_icon(a.spaces[i].name), 17.0, c.text)
+                        let t = v.style(ui.Style { color: .Some(c.text), font })
+                        v.text("t", name, t)
+                    }
+                    let under = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.desk.with_alpha(0.0) }) })
+                    v.rect("under", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 2.0 }, style: under })
                 }
             }
-            icon_button(mut v, c, "new", "plus", "New router session", false, .NewSession)
+            if hidden > 0 { press(mut v, c, "more", "", "+$hidden", .Ghost, .Hug, 34.0, .Workspaces) }
             v.space()
+            press(mut v, c, "layout", "layout", "Layout", .Ghost, .Hug, 34.0, .ShowMenu(.Layout))
+            upright(mut v, c, "edge", 22.0)
+            press(mut v, c, "add", "plus", "Add pane", .Ghost, .Hug, 34.0, .Do(.Open(LAUNCHER)))
         }
         rule(mut v, c, "line")
     }
 }
 
-priv fn modern_topbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
-    let w = vp.w - MODERN_SIDEBAR
-    let wide = vp.w >= 1280.0
-    let height = MODERN_TOPBAR - MODERN_SESSIONBAR
-    v.col("workbar", placed(MODERN_SIDEBAR, MODERN_SESSIONBAR, w, height)) { mut v =>
-        v.row("tools", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(MODERN_INSET, 0.0) }) { mut v =>
-            if wide {
-                let shown = std.num.min(a.spaces.len(), 4)
-                for i in 0..shown {
-                    let on = i == a.space
-                    let st = v.style(ui.Style {
-                        bg: .Some(if on { c.raised } else { c.desk }), color: .Some(if on { c.text } else { c.muted })
-                        border_w: 1.0, border: .Some(if on { c.accent } else { c.desk }), radius: 5.0
-                        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center), hover_bg: .Some(c.raised), pad: ui.Insets.xy(7.0, 0.0)
-                    })
-                    let title = fit(mut v, a.spaces[i].name, 74.0, ui.Font.sized(12.5, ui.FACE_MEDIUM))
-                    v.button_box("workspace$i", title, .Fixed { pt: 84.0 }, .Fixed { pt: 32.0 }, st, .Do(.Go(i)))
-                }
-            }
-            let workspace = if !wide || a.space >= 4 { fit(mut v, a.spaces[a.space].name, 100.0, ui.Font.sized(13.0, ui.FACE_MEDIUM)) } else { "Workspaces" }
-            button(mut v, c, "spaces", workspace, if !wide || a.space >= 4 { .Primary } else { .Normal }, .Fixed { pt: 116.0 }, .Workspaces)
-            v.space()
-            if vp.w >= 1050.0 {
-                icon_button(mut v, c, "undo", "undo", "Undo router history (not limited to BloodBox)", false, .Do(.Undo))
-                icon_button(mut v, c, "redo", "redo", "Redo router history (not limited to BloodBox)", false, .Do(.Redo))
-            }
-            let search = v.style(ui.Style {
-                bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 5.0
-                hover_border: .Some(c.accent), pad: ui.Insets.xy(10.0, 0.0)
-            })
-            let sw: f32 = if wide { 208.0 } else { 164.0 }
-            v.row("search", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, style: search }) { mut v =>
-                v.on_click(.Palette)
-                v.describe_click_label("Search menus and commands")
-                glyph(mut v, "icon", "search", 15.0, c.muted)
-                let label = ink(mut v, c.muted, 12.0, ui.FACE_REGULAR)
-                v.text("text", "Search", label)
-                v.space()
-                let key = ink(mut v, c.faint, 11.5, ui.FACE_MONO)
-                v.text("key", if std.os.target() is .MacOs { "⌘ K" } else { "Ctrl K" }, key)
-            }
-            icon_button(mut v, c, "settings", "settings", "Appearance and settings", false, .OpenSettings)
-            button(mut v, c, "disconnect", "Disconnect", .Normal, .Fixed { pt: 100.0 }, .Do(.Disconnect))
-        }
+/// The modern name and icon of a screen.
+priv fn nav(i: u64, s: Screen) -> (str, str) {
+    match i {
+        OVERVIEW => ("home", "Overview")
+        INTERFACES => ("plug", "Interfaces")
+        TOPOLOGY => ("tree", "Topology")
+        MONITOR => ("trend", "Traffic monitor")
+        ADDRESSES => ("grid", "Addresses")
+        LEASES => ("disk", "DHCP leases")
+        FILTER => ("guard", "Firewall rules")
+        LISTS => ("bullets", "Address lists")
+        BACKUPS => ("camera", "Config snapshots")
+        INSPECTION => ("search", "Inspector")
+        LOG => ("doc", "Log")
+        COMMAND => ("console", "Terminal")
+        MENUS => ("layers", "All menus")
+        _ => (s.icon.clone(), s.title.clone())
+    }
+}
+
+/// What a pane is called in its own header.
+priv fn pane_name(i: u64, s: Screen) -> (str, str) {
+    match i {
+        OVERVIEW => ("about", "Overview")
+        TOPOLOGY => ("tree", "Network topology")
+        LOG => ("doc", "Recent events")
+        _ => nav(i, s)
     }
 }
 
@@ -101,45 +268,161 @@ priv fn modern_sidebar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let w = MODERN_SIDEBAR
     let shown: Vec<u64> = []
     for t in a.arrange().tiles { if a.pane_at(t.pane) is .Some(p) { shown.push(a.panes[p].screen) } }
-    let focused = a.pane_at(a.spaces[a.space].focus)
-    let focused_screen = if focused is .Some(p) { a.panes[p].screen } else { LAUNCHER }
-    let surface = v.style(ui.Style { bg: .Some(c.pane), border: .Some(c.line), border_w: 1.0 })
-    v.col("navigation", placed(0.0, MODERN_SESSIONBAR, w, h)) { mut v =>
-        v.col("nav-surface", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: surface }) { mut v =>
-            let card = v.style(ui.Style { bg: .Some(c.raised), radius: 5.0, border_w: 1.0, border: .Some(c.line), pad: ui.Insets.all(10.0) })
-            v.col("router", ui.Box { h: .Fixed { pt: 92.0 }, pad: ui.Insets.all(10.0) }) { mut v =>
-                v.col("identity", ui.Box { w: .Fill, h: .Fill, gap: 5.0, style: card }) { mut v =>
-                    v.row("name-row", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-                        dot(mut v, "online", c.good)
-                        line(mut v, "router", a.router_name(), 150.0, c.text, 14.0, ui.FACE_SEMIBOLD)
+    let here = if a.pane_at(a.spaces[a.space].focus) is .Some(p) { a.panes[p].screen } else { LAUNCHER }
+    v.row("navigation", placed(0.0, MODERN_SESSIONBAR, w, h)) { mut v =>
+        let back = v.style(ui.Style { bg: .Some(c.desk) })
+        v.col("nav", ui.Box { w: .Fixed { pt: w - 1.0 }, h: .Fixed { pt: h }, style: back }) { mut v =>
+            v.col("top", ui.Box { w: .Fixed { pt: w - 1.0 }, pad: ui.Insets { left: 9.0, top: 9.0, right: 9.0, bottom: 4.0 } }) { mut v =>
+                let inner = w - 19.0
+                let st = v.style(ui.Style { bg: .Some(c.pane), radius: 7.0, border_w: 1.0, border: .Some(c.line), hover_border: .Some(c.faint), pad: ui.Insets.xy(10.0, 0.0) })
+                v.row("router", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 60.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+                    v.on_click(.ShowMenu(.Router))
+                    v.describe_click_label("Router menu: undo, settings and disconnect")
+                    glyph(mut v, "i", "rack", 30.0, c.text)
+                    v.col("t", ui.Box { w: .Fixed { pt: inner - 78.0 }, gap: 3.0 }) { mut v =>
+                        v.row("n", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                            dot(mut v, "d", c.good)
+                            line(mut v, "name", a.router_name(), inner - 92.0, c.text, 13.5, ui.FACE_SEMIBOLD)
+                        }
+                        let model = if a.feeds[RESOURCE].rows.is_empty() { a.host.clone() } else { a.feeds[RESOURCE].rows[0].get("board-name") }
+                        line(mut v, "model", model, inner - 78.0, c.muted, 12.0, ui.FACE_REGULAR)
                     }
-                    line(mut v, "address", if a.demo is .Some(_) { "Local lab fixture" } else { a.host }, w - 42.0, c.muted, 11.5, ui.FACE_MONO)
-                    line(mut v, "connection", if a.demo is .Some(_) { "Simulated connection" } else if a.tls_verified { "Verified API-SSL" } else { "Unencrypted API" }, w - 42.0, if a.demo is .Some(_) { c.muted } else if a.tls_verified { c.good } else { c.warn }, 11.5, ui.FACE_MEDIUM)
+                    glyph(mut v, "more", "down", 12.0, c.faint)
                 }
             }
-            rule(mut v, c, "divider")
-            v.scroll("items", ui.Box { w: .Fixed { pt: w - 2.0 }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 9.0, top: 3.0, right: 9.0, bottom: 6.0 } }) { mut v =>
+            v.scroll("items", ui.Box { w: .Fixed { pt: w - 1.0 }, h: .Fixed { pt: h - 73.0 }, gap: 1.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 8.0 } }) { mut v =>
                 let group = ""
+                let inner = w - 19.0
                 for i in visible_screens() {
                     let s = a.screens[i]
                     if s.group != group {
+                        if !group.is_empty() {
+                            v.spacer("s$i", .Fill, .Fixed { pt: 7.0 })
+                            flat(mut v, c, "r$i", inner)
+                        }
                         group = s.group.clone()
-                        let label = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(c.faint), pad: ui.Insets { left: 9.0, top: 10.0, right: 0.0, bottom: 4.0 } })
-                        v.text("group$i", group, label)
+                        let g = v.style(ui.Style { color: .Some(c.muted), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), pad: ui.Insets { left: 5.0, top: 8.0, right: 0.0, bottom: 5.0 } })
+                        v.text("g$i", group, g)
                     }
-                    let on = shown.contains(i)
-                    let focus = i == focused_screen
-                    let bg = if focus { ui.Color.over_srgb(c.pane, c.accent, 0.13) } else if on { c.raised } else { c.pane }
-                    let row = v.style(ui.Style { bg: .Some(bg), radius: 4.0, hover_bg: .Some(ui.Color.over_srgb(c.pane, c.text, 0.08)) })
-                    v.row("screen$i", ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, gap: 8.0, style: row, pad: ui.Insets { left: 0.0, right: 7.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                    let (icon, title) = nav(i, s)
+                    let focus = i == here
+                    let st = v.style(ui.Style {
+                        bg: .Some(if focus { ui.Color.over_srgb(c.desk, c.accent, 0.2) } else { c.desk }), radius: 5.0, clip_children: true
+                        hover_bg: .Some(if focus { ui.Color.over_srgb(c.desk, c.accent, 0.25) } else { ui.Color.over_srgb(c.desk, c.text, 0.07) })
+                    })
+                    v.row("screen$i", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 12.0, style: st }) { mut v =>
                         v.on_click(.Do(.Open(i)))
-                        v.describe_click_label("Open ${s.title}")
-                        let rail = v.style(ui.Style { bg: .Some(if focus { c.accent } else { bg }), radius: 1.0 })
-                        v.rect("rail", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 22.0 }, style: rail })
-                        glyph(mut v, "icon", s.icon, 17.0, if focus { c.accent } else if on { c.text } else { c.faint })
-                        line(mut v, "label", s.title, w - 82.0, if focus || on { c.text } else { c.muted }, 12.5, if focus { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                        v.describe_click_label("Open $title")
+                        let rail = v.style(ui.Style { bg: .Some(if focus { c.accent } else { c.desk.with_alpha(0.0) }) })
+                        v.rect("rail", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 30.0 }, style: rail })
+                        glyph(mut v, "i", icon, 17.0, if focus { c.accent } else { c.muted })
+                        line(mut v, "t", title, inner - 68.0, c.text, 13.0, if focus { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                         v.space()
-                        if on && !focus { dot(mut v, "open", c.faint) }
+                        // A small mark for what is open in another pane.
+                        if !focus && shown.contains(i) { bar(mut v, "open", 4.0, 4.0, c.faint) }
+                        v.spacer("end", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
+                    }
+                }
+            }
+        }
+        upright(mut v, c, "edge", h)
+    }
+}
+
+priv fn modern_statusbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size, problems: u64, age: u64) {
+    let h = a.status_height()
+    let stale = problems > 0 || age >= 15
+    v.col("status", placed(0.0, vp.h - h, vp.w, h)) { mut v =>
+        rule(mut v, c, "edge")
+        let bg = v.style(ui.Style { bg: .Some(c.desk) })
+        v.row("info", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: h - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: bg }) { mut v =>
+            dot(mut v, "state", if stale { c.warn } else { c.good })
+            let (_, word, color) = transport(a, c)
+            let plain = ink(mut v, c.text, 12.5, ui.FACE_REGULAR)
+            let quiet = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+            let hot = ink(mut v, c.warn, 12.5, ui.FACE_MEDIUM)
+            let how = ink(mut v, if a.tls_verified || a.demo is .Some(_) { c.text } else { color }, 12.5, ui.FACE_REGULAR)
+            v.text("live", if stale { "Data delayed" } else { "Connected" }, if stale { hot } else { plain })
+            v.text("mid", "·", quiet)
+            v.text("transport", word, how)
+            upright(mut v, c, "e1", 20.0)
+            v.text("session", "Session: ${span_text(a.now - std.num.min(a.online_at, a.now))}", plain)
+            if a.demo is .None && vp.w >= 1100.0 {
+                upright(mut v, c, "e2", 20.0)
+                line(mut v, "host", "${a.user}@${a.host}:${a.port}", 220.0, c.muted, 12.5, ui.FACE_REGULAR)
+            }
+            v.space()
+            if problems > 0 { v.text("problems", if problems == 1 { "1 read error" } else { "$problems read errors" }, hot) }
+            if age >= 5 { v.text("age", "Last reply ${age}s ago", quiet) }
+            let n = a.spaces[a.space].tree.panes().len()
+            glyph(mut v, "panes", "layout", 16.0, c.muted)
+            v.text("tiles", if n == 1 { "1 pane" } else { "$n panes" }, plain)
+            upright(mut v, c, "e3", 20.0)
+            icon_button(mut v, c, "settings", "gear", "Settings", false, .OpenSettings)
+        }
+    }
+}
+
+// Menus that hang from a button
+
+priv fn menu_item(mut v: ui.View<Msg>, c: Colors, key: str, icon: str, label: str, note: str, w: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(ui.Color.over_srgb(c.raised, c.accent, 0.22)), radius: 5.0, pad: ui.Insets.xy(9.0, 0.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 31.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        glyph(mut v, "i", icon, 16.0, c.muted)
+        line(mut v, "t", label, w - 54.0 - if note.is_empty() { 0.0 } else { 78.0 }, c.text, 13.0, ui.FACE_REGULAR)
+        v.space()
+        if !note.is_empty() { let n = ink(mut v, c.faint, 11.5, ui.FACE_REGULAR); v.text("n", if std.os.target() is .MacOs { note.replace("Ctrl", "Cmd").replace("Alt", "Option") } else { note }, n) }
+    }
+}
+
+priv fn hanging(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let .Some(m) = a.menu else { return }
+    let w: f32 = 236.0
+    let (x, y, rows): (f32, f32, f32) = match m {
+        .Layout => (vp.w - w - 96.0, MODERN_SESSIONBAR + WORKBAR - 4.0, 7.0)
+        .Router => (9.0, MODERN_SESSIONBAR + 74.0, 5.0)
+        .Devices => (a.device_split().1 - w - 12.0, 186.0, 3.0)
+        .Uplink => a.uplink_spot(w)
+    }
+    let st = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("hanging", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h }, style: st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Back)
+        v.rect("out", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: vp.h } })
+        v.on_click(.ShowMenu(m))
+        v.decorative()
+        v.col("at", placed(std.num.clamp(x, 8.0, std.num.max(vp.w - w - 8.0, 8.0)), y, w, rows * 32.0 + 14.0)) { mut v =>
+            let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(c.raised), radius: 8.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.12)), pad: ui.Insets.all(6.0), shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.45 })
+            v.col("card", ui.Box { w: .Fixed { pt: w }, gap: 1.0, style: card }) { mut v =>
+                let in_w = w - 14.0
+                match m {
+                    .Layout => {
+                        menu_item(mut v, c, "right", "right", "Split right", "Ctrl T", in_w, .Do(.SplitRight))
+                        menu_item(mut v, c, "below", "below", "Split below", "Ctrl Shift T", in_w, .Do(.SplitBelow))
+                        menu_item(mut v, c, "zoom", "zoom", "Zoom pane", "Alt Z", in_w, .Do(.Zoom))
+                        menu_item(mut v, c, "even", "even", "Even out panes", "", in_w, .Do(.Balance))
+                        menu_item(mut v, c, "close", "xmark", "Close pane", "Ctrl W", in_w, .Do(.ClosePane))
+                        menu_item(mut v, c, "spaces", "layout", "Manage workspaces", "", in_w, .Do(.Workspaces))
+                        menu_item(mut v, c, "reset", "refresh", "Reset all workspaces", "", in_w, .Do(.ResetLayouts))
+                    }
+                    .Router => {
+                        menu_item(mut v, c, "undo", "undo", "Undo last router change", "", in_w, .Do(.Undo))
+                        menu_item(mut v, c, "redo", "redo", "Redo", "", in_w, .Do(.Redo))
+                        menu_item(mut v, c, "new", "plus", "Connect to another router", "", in_w, .NewSession)
+                        menu_item(mut v, c, "set", "gear", "Settings", "", in_w, .OpenSettings)
+                        menu_item(mut v, c, "off", "power", "Disconnect", "", in_w, .Do(.Disconnect))
+                    }
+                    .Devices => {
+                        for k in [(DeviceFilter.All, "All devices"), (DeviceFilter.Online, "Online only"), (DeviceFilter.Remembered, "Saved only")] {
+                            menu_item(mut v, c, k.1, if a.device_filter == k.0 { "check" } else { "" }, k.1, "", in_w, .ShowDevices(k.0))
+                        }
+                    }
+                    .Uplink => {
+                        for i in 0..std.num.min(a.traffic.len(), 9) {
+                            let t = a.traffic[i]
+                            menu_item(mut v, c, "u$i", if a.charted() is .Some(n) && n == i { "check" } else { "" }, t.name, rate_text(t.rx_bps), in_w, .Uplink(t.name.clone()))
+                        }
                     }
                 }
             }
@@ -147,20 +430,34 @@ priv fn modern_sidebar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     }
 }
 
+/// Where the overview's interface menu opens: under the heading of its chart.
+pub fn App.uplink_spot(a: App, w: f32) -> (f32, f32, f32) {
+    let rows = std.num.min(a.traffic.len(), 9).to_f32()
+    for t in a.arrange().tiles {
+        if a.pane_at(t.pane) is .Some(p) && a.panes[p].screen == OVERVIEW { return (t.area.x + t.area.w - w - 20.0, std.num.min(t.area.y + 224.0, a.h - rows * 32.0 - 40.0), rows) }
+    }
+    (a.w / 2.0, 200.0, rows)
+}
+
+// Panes
+
 priv fn modern_pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
     let x = a.panes[p]
     let s = a.screens[x.screen]
     let id = x.id
-    let focused = a.spaces[a.space].focus == id
     let zoom = a.spaces[a.space].zoom
     let narrow = at.w < 330.0
-    let tools: f32 = if narrow { 52.0 } else { 104.0 }
-    let grab = at.w - tools - 26.0
-    let st = v.style(ui.Style { bg: .Some(c.raised) })
-    v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-        v.row("grab", ui.Box { w: .Fixed { pt: grab }, h: .Fixed { pt: 42.0 }, align: .Center, gap: 7.0 }) { mut v =>
+    let can_find = s.body is .Table | .Log | .Menus
+    let tools: f32 = if narrow { 52.0 } else if can_find { 130.0 } else { 104.0 }
+    let add: f32 = if !s.can_add { 0.0 } else if narrow { 32.0 } else { 84.0 }
+    let find: f32 = if x.finding && can_find { std.num.clamp(at.w - tools - add - 150.0, 70.0, 200.0) } else { 0.0 }
+    let grab = std.num.max(at.w - tools - add - find - 30.0, 40.0)
+    let (icon, title) = pane_name(x.screen, s)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c.pane, c.raised, 0.6)) })
+    v.row("head", ui.Box { w: .Fixed { pt: at.w - 2.0 }, h: .Fixed { pt: 37.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: st }) { mut v =>
+        v.row("grab", ui.Box { w: .Fixed { pt: grab }, h: .Fixed { pt: 37.0 }, align: .Center, gap: 10.0 }) { mut v =>
             v.on_click(.Focus(id))
-            v.describe_click_label("Focus ${s.title}")
+            v.describe_click_label("Focus $title")
             v.on_drag { e =>
                 match e.kind {
                     .Start => .None
@@ -169,13 +466,21 @@ priv fn modern_pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.
                     .Cancel => .Some(Msg.DragOff)
                 }
             }
-            let edge = v.style(ui.Style { bg: .Some(if focused { c.accent } else { c.line }), radius: 1.0 })
-            v.rect("focus", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 23.0 }, style: edge })
-            glyph(mut v, "icon", s.icon, 17.0, if focused { c.accent } else { c.muted })
-            line(mut v, "title", s.title, grab - 37.0, c.text, 14.0, ui.FACE_SEMIBOLD)
+            glyph(mut v, "icon", icon, 17.0, c.text)
+            line(mut v, "title", title, grab - 30.0, c.text, 14.0, ui.FACE_SEMIBOLD)
+        }
+        v.space()
+        if find > 0.0 {
+            let f = field_style(mut v, c, x.filter.is_empty())
+            v.field("find", "Filter", x.filter, ui.FieldSpec { w: .Fixed { pt: find }, h: .Fixed { pt: 27.0 }, style: f }) { move t => Msg.Filter(id, t) }
+        }
+        if s.can_add {
+            if narrow { icon_button(mut v, c, "add", "plus", "Add ${s.noun}", true, .Add(id)) }
+            else { press(mut v, c, "add", "plus", "Add", .Primary, .Fixed { pt: 78.0 }, 26.0, .Add(id)) }
         }
         v.row("tools", ui.Box { w: .Fixed { pt: tools }, gap: 0.0 }) { mut v =>
             if !narrow {
+                if can_find { icon_button(mut v, c, "f", "search", if x.finding { "Clear the filter" } else { "Filter rows" }, x.finding, .FindIn(id)) }
                 icon_button(mut v, c, "r", "right", "Split right", false, .Split(id, .Right))
                 icon_button(mut v, c, "b", "below", "Split below", false, .Split(id, .Below))
             }
@@ -184,134 +489,337 @@ priv fn modern_pane(a: App, p: u64, at: tilebox.tile.Area, c: Colors, mut v: ui.
         }
     }
     rule(mut v, c, "head-edge")
-    let has_filter = s.body is .Table | .Log | .Menus
-    let extra: f32 = if has_filter || s.can_add { 42.0 } else { 0.0 }
-    if extra > 0.0 {
-        v.row("table-tools", ui.Box { h: .Fixed { pt: extra - 1.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-            if has_filter {
-                let width = std.num.min(232.0, at.w - if s.can_add { 104.0 } else { 24.0 })
-                let f = field_style(mut v, c, x.filter.is_empty())
-                v.field("find", "Filter rows", x.filter, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 28.0 }, style: f }) { move t => Msg.Filter(id, t) }
-            }
-            v.space()
-            if at.w >= 490.0 && (s.body is .Table | .Log) && a.feeds[x.screen].loaded {
-                let count = a.rows_of(p).len()
-                let total = a.feeds[x.screen].rows.len()
-                let info = ink(mut v, c.muted, 11.5, ui.FACE_MONO)
-                v.text("count", if count == total { "$total rows" } else { "$count / $total" }, info)
-            }
-            if s.can_add {
-                if narrow { icon_button(mut v, c, "add", "plus", "Add ${s.noun}", true, .Add(id)) }
-                else { button(mut v, c, "add", "+ Add", .Primary, .Fixed { pt: 72.0 }, .Add(id)) }
-            }
-        }
-        rule(mut v, c, "tools-edge")
-    }
-    let room = tilebox.tile.Area { h: at.h - 45.0 - extra, w: at.w - 2.0, ..at }
+    let room = tilebox.tile.Area { h: at.h - 40.0, w: at.w - 2.0, ..at }
     pane_body(a, p, room, c, mut v)
 }
 
-priv fn metric_card(mut v: ui.View<Msg>, c: Colors, key: str, label: str, value: str, note: str, w: f32, ratio: f32) {
-    let st = v.style(ui.Style { bg: .Some(c.raised), border_w: 1.0, border: .Some(c.line), radius: 5.0, pad: ui.Insets.all(12.0) })
-    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 6.0, style: st }) { mut v =>
-        line(mut v, "label", label, w - 24.0, c.muted, 12.0, ui.FACE_MEDIUM)
-        line(mut v, "value", value, w - 24.0, c.text, 25.0, ui.FACE_SEMIBOLD)
-        let color = if ratio >= 0.9 { c.bad } else if ratio >= 0.75 { c.warn } else { c.good }
-        let track = v.style(ui.Style { bg: .Some(c.line), radius: 3.0 })
-        let fill = v.style(ui.Style { bg: .Some(color), radius: 3.0 })
-        let full = w - 24.0
-        v.row("meter", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: 5.0 }, style: track }) { mut v =>
-            if ratio > 0.0 { v.rect("value", ui.Box { w: .Fixed { pt: std.num.max(full * std.num.min(ratio, 1.0), 2.0) }, h: .Fixed { pt: 5.0 }, style: fill }) }
-        }
-        line(mut v, "note", note, w - 24.0, c.faint, 11.5, ui.FACE_REGULAR)
+// Overview
+
+priv fn meter(mut v: ui.View<Msg>, c: Colors, key: str, w: f32, part: f32) {
+    let track = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c.line, c.text, 0.08)), radius: 3.5 })
+    let fill = v.style(ui.Style { bg: .Some(if part > 0.9 { c.bad } else if part > 0.75 { c.warn } else { c.good }), radius: 3.5 })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 7.0 }, style: track }) { mut v =>
+        if part > 0.0 { v.rect("f", ui.Box { w: .Fixed { pt: std.num.max(w * std.num.min(part, 1.0), 4.0) }, h: .Fixed { pt: 7.0 }, style: fill }) }
     }
 }
 
-priv fn modern_overview(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
-    if !a.feeds[RESOURCE].problem.is_empty() {
-        message(mut v, c, room, "Router health unavailable", a.feeds[RESOURCE].problem)
-        return
+priv fn metric_card(mut v: ui.View<Msg>, c: Colors, key: str, icon: str, label: str, value: str, note: str, w: f32, part: f32) {
+    let st = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 7.0, pad: ui.Insets.xy(11.0, 9.0) })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: st }) { mut v =>
+        v.row("top", ui.Box { w: .Fixed { pt: w - 22.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            glyph(mut v, "i", icon, 17.0, c.text)
+            line(mut v, "l", label, std.num.max(w - 96.0, 20.0), c.text, 13.0, ui.FACE_REGULAR)
+            v.space()
+            let b = ink(mut v, c.text, 14.5, ui.FACE_SEMIBOLD)
+            v.text("v", value, b)
+        }
+        meter(mut v, c, "bar", w - 22.0, part)
+        v.row("n", ui.Box { w: .Fixed { pt: w - 22.0 } }) { mut v =>
+            v.space()
+            let t = ink(mut v, c.muted, 11.0, ui.FACE_REGULAR)
+            v.text("t", fit(mut v, note, w - 22.0, ui.Font.sized(11.0, ui.FACE_REGULAR)), t)
+        }
     }
+}
+
+/// The interface the overview charts: the one picked, or the busiest uplink.
+pub fn App.charted(a: App) -> Option<u64> {
+    if !a.uplink_name.is_empty() && a.traffic_of(a.uplink_name) is .Some(i) { return .Some(i) }
+    a.uplink()
+}
+
+/// The comment of an interface, or nothing.
+pub fn App.face_note(a: App, name: str) -> str {
+    for r in a.feeds[INTERFACES].rows { if r.get("name") == name { return r.get("comment") } }
+    ""
+}
+
+priv fn modern_overview(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
     if a.feeds[RESOURCE].rows.is_empty() {
-        message(mut v, c, room, "Reading the router", "")
+        let bad = a.feeds[RESOURCE].problem
+        if bad.is_empty() { message(mut v, c, room, "Reading the router", "") } else { message(mut v, c, room, "The router did not answer", bad) }
         return
     }
     let r = a.feeds[RESOURCE].rows[0]
-    let w = room.w - 28.0
+    let w = room.w - 20.0
     let cpu = number(r, "cpu-load")
-    let mem_free = number(r, "free-memory")
-    let disk_free = number(r, "free-hdd-space")
-    let mp = share(number(r, "total-memory"), mem_free)
-    let dp = share(number(r, "total-hdd-space"), disk_free)
-    let card = v.style(ui.Style { border_w: 1.0, border: .Some(c.line), radius: 5.0, pad: ui.Insets.all(12.0) })
-    v.scroll("overview", ui.Box { h: .Fixed { pt: room.h }, gap: 13.0, pad: ui.Insets.all(14.0) }) { mut v =>
-        v.col("identity", ui.Box { gap: 4.0 }) { mut v =>
-            line(mut v, "name", a.router_name(), w, c.text, 24.0, ui.FACE_SEMIBOLD)
-            line(mut v, "details", "${r.get("board-name")}  ·  RouterOS ${r.get("version")}", w, c.muted, 12.5, ui.FACE_REGULAR)
-            line(mut v, "uptime", "Uptime ${r.get("uptime")}", w, c.faint, 11.5, ui.FACE_MONO)
+    let mem = number(r, "total-memory")
+    let mem_free = std.num.min(number(r, "free-memory"), mem)
+    let disk = number(r, "total-hdd-space")
+    let disk_free = std.num.min(number(r, "free-hdd-space"), disk)
+    let mp = share(mem, mem_free)
+    let dp = share(disk, disk_free)
+    let wide = w >= 380.0
+    v.scroll("overview", ui.Box { h: .Fixed { pt: room.h }, gap: 10.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.row("identity", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 46.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            glyph(mut v, "i", "rack", 38.0, c.text)
+            let serial = if a.feeds[BOARD].rows.is_empty() { "" } else { a.feeds[BOARD].rows[0].get("serial-number") }
+            let facts: Vec<(str, str, f32)> = []
+            if w >= 380.0 { facts.push(("Uptime", r.get("uptime"), 84.0)) }
+            if w >= 480.0 { facts.push(("RouterOS", "v${r.get("version")}", 102.0)) }
+            if w >= 520.0 && !serial.is_empty() { facts.push(("Serial", serial, 108.0)) }
+            let taken: f32 = 0.0
+            for f in facts { taken += f.2 + 25.0 }
+            let name_w = std.num.max(w - 66.0 - taken, 60.0)
+            v.col("who", ui.Box { w: .Fixed { pt: name_w }, gap: 3.0 }) { mut v =>
+                line(mut v, "name", a.router_name(), name_w, c.text, 16.0, ui.FACE_SEMIBOLD)
+                line(mut v, "model", r.get("board-name"), name_w, c.text, 13.0, ui.FACE_REGULAR)
+            }
+            for f in facts {
+                upright(mut v, c, "e${f.0}", 34.0)
+                v.col(f.0, ui.Box { w: .Fixed { pt: f.2 }, gap: 4.0 }) { mut v =>
+                    line(mut v, "l", f.0, f.2, c.muted, 12.0, ui.FACE_REGULAR)
+                    line(mut v, "v", f.1, f.2, c.text, 13.0, ui.FACE_REGULAR)
+                }
+            }
         }
-        let title = ink(mut v, c.text, 14.0, ui.FACE_SEMIBOLD)
-        v.text("health", "Resource usage", title)
-        if w >= 350.0 {
-            let third = (w - 16.0) / 3.0
-            v.row("usage", ui.Box { gap: 8.0 }) { mut v =>
-                metric_card(mut v, c, "cpu", "CPU", "$cpu%", "${r.get("cpu-count")} cores", third, cpu.to_f32() / 100.0)
-                metric_card(mut v, c, "ram", "Memory", "${(mp * 100.0).to_u64()}%", "${size_text(mem_free)} free", third, mp)
-                metric_card(mut v, c, "disk", "Storage", "${(dp * 100.0).to_u64()}%", "${size_text(disk_free)} free", third, dp)
+        let used = "${size_text(mem - mem_free)} / ${size_text(mem)}"
+        let full = "${size_text(disk - disk_free)} / ${size_text(disk)}"
+        if wide {
+            let third = (w - 20.0) / 3.0
+            v.row("usage", ui.Box { gap: 10.0 }) { mut v =>
+                metric_card(mut v, c, "cpu", "cpu", "CPU", "$cpu%", "${r.get("cpu-count")} cores", third, cpu.to_f32() / 100.0)
+                metric_card(mut v, c, "ram", "memory", "Memory", "${(mp * 100.0).to_u64()}%", used, third, mp)
+                metric_card(mut v, c, "disk", "disk", "Storage", "${(dp * 100.0).to_u64()}%", full, third, dp)
             }
         } else {
-            metric_card(mut v, c, "cpu", "CPU", "$cpu%", "${r.get("cpu-count")} cores", w, cpu.to_f32() / 100.0)
-            metric_card(mut v, c, "ram", "Memory", "${(mp * 100.0).to_u64()}%", "${size_text(mem_free)} free", w, mp)
-            metric_card(mut v, c, "disk", "Storage", "${(dp * 100.0).to_u64()}%", "${size_text(disk_free)} free", w, dp)
+            metric_card(mut v, c, "cpu", "cpu", "CPU", "$cpu%", "${r.get("cpu-count")} cores", w, cpu.to_f32() / 100.0)
+            metric_card(mut v, c, "ram", "memory", "Memory", "${(mp * 100.0).to_u64()}%", used, w, mp)
+            metric_card(mut v, c, "disk", "disk", "Storage", "${(dp * 100.0).to_u64()}%", full, w, dp)
         }
-        if a.uplink() is .Some(i) {
+        // The chart takes the height that is left. A tall pane also lists what needs attention.
+        let left = room.h - if wide { 160.0 } else { 300.0 }
+        let alerts = left > 470.0
+        let chart_h = std.num.max(if alerts { left * 0.6 } else { left }, 128.0)
+        if a.charted() is .Some(i) {
             let t = a.traffic[i]
-            v.col("traffic", ui.Box { w: .Fixed { pt: w }, gap: 9.0, style: card }) { mut v =>
-                v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    line(mut v, "interface", "Traffic · ${t.name}", w - 120.0, c.text, 14.0, ui.FACE_SEMIBOLD)
+            let card = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 7.0, pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 7.0 } })
+            v.col("traffic", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: chart_h }, gap: 8.0, style: card }) { mut v =>
+                let in_w = w - 26.0
+                let delayed = !a.feeds[INTERFACES].problem.is_empty()
+                v.row("title", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                    let note = a.face_note(t.name)
+                    let show = in_w > 400.0
+                    line(mut v, "t", if note.is_empty() { "Traffic: ${t.name}" } else { "Traffic: ${t.name} ($note)" }, in_w - if show { 276.0 } else { 40.0 }, c.text, 13.5, ui.FACE_SEMIBOLD)
                     v.space()
-                    icon_button(mut v, c, "monitor", "chart.bar", "Open traffic monitor for ${t.name}", false, .OpenMonitor(t.name.clone()))
+                    if show {
+                        rate_key(mut v, c, "rx", "RX", rate_text(t.rx_bps), c.accent)
+                        rate_key(mut v, c, "tx", "TX", rate_text(t.tx_bps), c.sent)
+                    }
+                    icon_button(mut v, c, "pick", "down", "Choose the interface to chart", false, .ShowMenu(.Uplink))
                 }
-                if !a.feeds[INTERFACES].problem.is_empty() { line(mut v, "stale", "Traffic data delayed", w - 24.0, c.warn, 12.0, ui.FACE_MEDIUM) }
-                if w >= 340.0 { legends(mut v, c, t) }
-                else {
-                    line(mut v, "rx", "RX  ${rate_text(t.rx_bps)}", w - 24.0, c.accent, 12.5, ui.FACE_MONO)
-                    line(mut v, "tx", "TX  ${rate_text(t.tx_bps)}", w - 24.0, c.sent, 12.5, ui.FACE_MONO)
-                }
-                chart(mut v, c, "history", ui.Size { w: w - 24.0, h: 136.0 }, t, true)
-                let small = ink(mut v, c.faint, 11.0, ui.FACE_MONO)
-                v.row("range", ui.Box { align: .Center }) { mut v =>
-                    v.text("recent", "Recent samples", small)
-                    v.space()
-                    v.text("now", "Now", small)
-                }
+                if delayed { line(mut v, "stale", "Traffic data delayed", in_w, c.warn, 12.0, ui.FACE_MEDIUM) }
+                traffic_chart(a, c, mut v, "chart", in_w, chart_h - 50.0 - if delayed { 23.0 } else { 0.0 }, t, 900_000)
             }
         }
-        v.col("alerts", ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: card }) { mut v =>
-            v.row("heading", ui.Box { align: .Center }) { mut v =>
-                line(mut v, "title", "Recent warnings & errors", w - 62.0, c.text, 14.0, ui.FACE_SEMIBOLD)
+        if alerts { modern_alerts(a, w, c, mut v) }
+    }
+}
+
+priv fn rate_key(mut v: ui.View<Msg>, c: Colors, key: str, label: str, value: str, color: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        dot(mut v, "d", color)
+        line(mut v, "l", label, 18.0, c.text, 12.5, ui.FACE_REGULAR)
+        line(mut v, "v", value, 68.0, c.text, 12.5, ui.FACE_REGULAR)
+    }
+}
+
+priv fn modern_alerts(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 7.0, pad: ui.Insets.all(12.0) })
+    v.col("alerts", ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: card }) { mut v =>
+        line(mut v, "title", "Needs attention", w - 26.0, c.text, 13.5, ui.FACE_SEMIBOLD)
+        let rows = a.feeds[LOG].rows
+        let shown: u64 = 0
+        for back in 0..rows.len() {
+            let l = rows[rows.len() - 1 - back]
+            let tone = log_tone(l.get("topics"))
+            if !(tone is .Bad | .Warn) { continue }
+            if shown == 4 { break }
+            v.row_ix(back, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                dot(mut v, "tone", c.tone(tone))
+                line(mut v, "time", l.get("time"), 64.0, c.muted, 12.5, ui.FACE_REGULAR)
+                line(mut v, "msg", l.get("message"), w - 120.0, c.text, 12.5, ui.FACE_REGULAR)
+            }
+            shown += 1
+        }
+        if shown == 0 { line(mut v, "none", if a.feeds[LOG].loaded { "No warnings or errors in the log." } else { "Reading the log" }, w - 26.0, c.muted, 12.5, ui.FACE_REGULAR) }
+    }
+}
+
+// Charts
+
+/// Averages `past` into at most `most` points covering the time from `from` to `to`.
+/// Each point is a place from 0 to 1 across that time and a rate.
+pub fn squeeze(past: Vec<u64>, at: Vec<u64>, from: u64, to: u64, most: u64) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    if to <= from || most < 2 { return out }
+    let n = std.num.min(past.len(), at.len())
+    let slot: u64 = 0
+    let sum: f32 = 0.0
+    let where_: f32 = 0.0
+    let count: u64 = 0
+    let span = (to - from).to_f32()
+    for i in 0..n {
+        if at[i] < from || at[i] > to { continue }
+        let x = (at[i] - from).to_f32() / span
+        let s = std.num.min((x * most.to_f32()).to_u64(), most - 1)
+        if count > 0 && s != slot {
+            out.push((where_ / count.to_f32(), sum / count.to_f32()))
+            sum = 0.0
+            where_ = 0.0
+            count = 0
+        }
+        slot = s
+        sum += past[i].to_f32()
+        where_ += x
+        count += 1
+    }
+    if count > 0 { out.push((where_ / count.to_f32(), sum / count.to_f32())) }
+    out
+}
+
+/// A round step so that five of them reach `peak`.
+pub fn nice_step(peak: f32) -> f32 {
+    let want = std.num.max(peak / 5.0, 200.0)
+    let ten: f32 = 1.0
+    while ten * 10.0 <= want { ten *= 10.0 }
+    for m in [1.0f32, 2.0, 2.5, 5.0, 10.0] { if ten * m >= want { return ten * m } }
+    ten * 10.0
+}
+
+priv fn area(mut g: ui.canvas.Ctx, line: Vec<(f32, f32)>, x: f32, y: f32, w: f32, h: f32, top: f32, ink: ui.Color, width: f32, shade: f32) {
+    let base = y + h
+    for i in 1..line.len() {
+        let a = ui.canvas.Pt { x: x + line[i - 1].0 * w, y: base - std.num.min(line[i - 1].1 / top, 1.0) * h }
+        let b = ui.canvas.Pt { x: x + line[i].0 * w, y: base - std.num.min(line[i].1 / top, 1.0) * h }
+        if shade > 0.0 {
+            // The colour depends only on the height, so neighbouring slices match exactly.
+            let end = ink.with_alpha(0.03)
+            let at_a = ink.with_alpha(0.03 + shade * (base - a.y) / h)
+            let at_b = ink.with_alpha(0.03 + shade * (base - b.y) / h)
+            let low_a = ui.canvas.Pt { x: a.x, y: base }
+            let low_b = ui.canvas.Pt { x: b.x, y: base }
+            g.tri(a, b, low_a, at_a, at_b, end, TRI_EDGES)
+            g.tri(b, low_b, low_a, at_b, end, end, TRI_EDGES)
+        }
+        g.line(a, b, ui.canvas.StrokeStyle { width, ink })
+    }
+}
+
+/// Keeps neighbouring triangles from showing a seam: no edge is softened.
+priv const TRI_EDGES: u32 = 56u32
+
+/// Received traffic as a filled line and sent traffic as a plain one, with a scale and clock times.
+priv fn traffic_chart(a: App, c: Colors, mut v: ui.View<Msg>, key: str, w: f32, h: f32, t: Traffic, most_ms: u64) {
+    let n = t.samples.len()
+    let to = if n > 0 { t.samples[n - 1] } else { a.now }
+    let first = if n > 0 { t.samples[0] } else { a.now }
+    // The line fills the chart as soon as there is a minute of it.
+    let span = std.num.clamp(to - std.num.min(first, to), 30_000, most_ms)
+    let from = to - std.num.min(span, to)
+    let rx = squeeze(t.rx_past, t.samples, from, to, 62)
+    let tx = squeeze(t.tx_past, t.samples, from, to, 62)
+    let peak: f32 = 0.0
+    for p in rx { peak = std.num.max(peak, p.1) }
+    for p in tx { peak = std.num.max(peak, p.1) }
+    let step = nice_step(peak * 1.02)
+    let left: f32 = 64.0
+    let foot: f32 = 20.0
+    let in_w = w - left - 4.0
+    let in_h = std.num.max(h - foot - 7.0, 20.0)
+    let lines: u64 = if in_h < 40.0 { 1 } else if in_h < 76.0 { 2 } else { 5 }
+    let ticks: u64 = if in_w > 360.0 { 5 } else { 3 }
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.canvas("ink", ui.Size { w, h }) { mut g, _t =>
+            let grid = ui.canvas.StrokeStyle { width: 1.0, ink: c.line }
+            for i in 0..lines + 1 {
+                let y = 7.0 + in_h * i.to_f32() / lines.to_f32()
+                g.line(ui.canvas.Pt { x: left, y }, ui.canvas.Pt { x: left + in_w, y }, grid)
+            }
+            for i in 0..ticks {
+                let x = left + in_w * i.to_f32() / (ticks - 1).to_f32()
+                g.line(ui.canvas.Pt { x, y: 7.0 }, ui.canvas.Pt { x, y: 7.0 + in_h }, grid)
+            }
+            area(mut g, rx, left, 7.0, in_w, in_h, step * 5.0, c.accent, 1.8, 0.36)
+            area(mut g, tx, left, 7.0, in_w, in_h, step * 5.0, c.sent, 1.8, 0.0)
+        }
+        for i in 0..lines + 1 {
+            let y = in_h * (lines - i).to_f32() / lines.to_f32()
+            let value = step * 5.0 * i.to_f32() / lines.to_f32()
+            v.col("y$i", placed(0.0, y, left - 8.0, 15.0)) { mut v =>
+                let st = v.style(ui.Style { color: .Some(c.muted), font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Right) })
+                v.text_box("t", if i == 0 { "0" } else { rate_text(value.to_u64()) }, .Fixed { pt: left - 8.0 }, .Hug, st)
+            }
+        }
+        for i in 0..ticks {
+            let back = span * (ticks - 1 - i) / (ticks - 1)
+            let label = if a.wall == 0 { if back == 0 { "Now" } else { "${back / 1000}s ago" } } else { clock_text(a.local(to - std.num.min(back, to)), span < 240_000) }
+            let x = std.num.clamp(left + in_w * i.to_f32() / (ticks - 1).to_f32() - 30.0, left - 24.0, w - 60.0)
+            v.col("x$i", placed(x, h - foot + 4.0, 60.0, 15.0)) { mut v =>
+                let st = v.style(ui.Style { color: .Some(c.muted), font: ui.Font.aligned(11.0, ui.FACE_REGULAR, if i == ticks - 1 { .Right } else { .Center }) })
+                v.text_box("t", label, .Fixed { pt: 60.0 }, .Hug, st)
+            }
+        }
+    }
+}
+
+/// The last minute of an interface, small enough for a table cell.
+priv fn spark(mut v: ui.View<Msg>, c: Colors, key: str, w: f32, h: f32, t: Traffic) {
+    let n = t.samples.len()
+    let to = if n > 0 { t.samples[n - 1] } else { 0 }
+    let from = to - std.num.min(60_000, to)
+    let rx = squeeze(t.rx_past, t.samples, from, to, 28)
+    let tx = squeeze(t.tx_past, t.samples, from, to, 28)
+    let peak: f32 = 1000.0
+    for p in rx { peak = std.num.max(peak, p.1) }
+    for p in tx { peak = std.num.max(peak, p.1) }
+    v.canvas(key, ui.Size { w, h }) { mut g, _t =>
+        area(mut g, rx, 0.0, 1.0, w, h - 2.0, peak * 1.1, c.accent, 1.3, 0.38)
+        area(mut g, tx, 0.0, 1.0, w, h - 2.0, peak * 1.1, c.sent, 1.3, 0.0)
+    }
+}
+
+/// One interface over time, and a list to choose another from.
+priv fn modern_monitor(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
+    if a.traffic.is_empty() { message(mut v, c, room, "Reading the interfaces", a.feeds[INTERFACES].problem); return }
+    let i = a.traffic_of(a.monitor_name) ?? (a.charted() ?? 0)
+    let t = a.traffic[i]
+    let w = room.w - 28.0
+    let high = std.num.clamp(room.h * 0.5, 130.0, 320.0)
+    v.col("monitor", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: room.h } }) { mut v =>
+        v.col("top", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: high }, gap: 6.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 6.0 } }) { mut v =>
+            v.row("title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                let note = a.face_note(t.name)
+                let show = w > 380.0
+                line(mut v, "t", if note.is_empty() { t.name } else { "${t.name} ($note)" }, w - if show { 230.0 } else { 0.0 }, c.text, 14.0, ui.FACE_SEMIBOLD)
                 v.space()
-                icon_button(mut v, c, "log", "log", "Open log", false, .Do(.Open(LOG)))
-            }
-            if !a.feeds[LOG].problem.is_empty() { line(mut v, "stale", "Log data delayed", w - 24.0, c.warn, 12.0, ui.FACE_MEDIUM) }
-            let rows = a.feeds[LOG].rows
-            let shown: u64 = 0
-            for back in 0..rows.len() {
-                let l = rows[rows.len() - 1 - back]
-                let tone = log_tone(l.get("topics"))
-                if !(tone is .Bad | .Warn) { continue }
-                if shown == 5 { break }
-                if shown > 0 { rule(mut v, c, "rule$back") }
-                v.row_ix(back, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    dot(mut v, "tone", c.tone(tone))
-                    line(mut v, "time", l.get("time"), 61.0, c.faint, 11.5, ui.FACE_MONO)
-                    line(mut v, "msg", l.get("message"), w - 115.0, c.text, 12.5, ui.FACE_REGULAR)
+                if show {
+                    rate_key(mut v, c, "rx", "RX", rate_text(t.rx_bps), c.accent)
+                    rate_key(mut v, c, "tx", "TX", rate_text(t.tx_bps), c.sent)
                 }
-                shown += 1
             }
-            if shown == 0 {
-                let t = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
-                v.text("empty", if a.feeds[LOG].loaded { "No warnings or errors in the log." } else { "Reading the log…" }, t)
+            if !a.feeds[INTERFACES].problem.is_empty() { line(mut v, "stale", "Traffic data delayed", w, c.warn, 12.0, ui.FACE_MEDIUM) }
+            traffic_chart(a, c, mut v, "chart", w, high - 66.0, t, 900_000)
+            line(mut v, "total", "Since the counters were reset: received ${size_text(t.rx)}, sent ${size_text(t.tx)}", w, c.muted, 12.0, ui.FACE_REGULAR)
+        }
+        rule(mut v, c, "edge")
+        v.scroll("faces", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: room.h - high - 1.0 } }) { mut v =>
+            for n in 0..std.num.min(a.traffic.len(), 128) {
+                let f = a.traffic[n]
+                let on = n == i
+                let st = v.style(ui.Style { bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.2) } else { c.pane }), hover_bg: .Some(ui.Color.over_srgb(c.pane, if on { c.accent } else { c.text }, if on { 0.25 } else { 0.05 })) })
+                v.row("if$n", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: 33.0 }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    v.on_click(.MonitorInterface(f.name.clone()))
+                    v.describe_click_label("Show ${f.name}")
+                    let rail = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.pane.with_alpha(0.0) }) })
+                    v.rect("rail", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 33.0 }, style: rail })
+                    let wide = room.w > 420.0
+                    line(mut v, "n", f.name, room.w - 32.0 - 176.0 - if wide { 100.0 } else { 0.0 }, c.text, 13.0, ui.FACE_REGULAR)
+                    line(mut v, "rx", rate_text(f.rx_bps), 74.0, c.accent, 12.5, ui.FACE_REGULAR)
+                    line(mut v, "tx", rate_text(f.tx_bps), 74.0, c.sent, 12.5, ui.FACE_REGULAR)
+                    if wide { spark(mut v, c, "g", 90.0, 24.0, f) }
+                }
+                rule(mut v, c, "l$n")
             }
         }
     }
@@ -319,19 +827,19 @@ priv fn modern_overview(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.Vi
 
 priv fn interface_card(mut v: ui.View<Msg>, c: Colors, classic: bool, on: bool, w: f32) {
     let st = v.style(ui.Style {
-        bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.09) } else { c.raised }), radius: 6.0
+        bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.09) } else { c.raised }), radius: 8.0
         border_w: 1.0, border: .Some(if on { c.accent } else { c.line }), hover_border: .Some(c.accent), pad: ui.Insets.all(12.0)
     })
     v.col(if classic { "classic" } else { "modern" }, ui.Box { w: .Fixed { pt: w }, gap: 8.0, style: st }) { mut v =>
         v.on_click(.PickInterface(classic))
-        v.describe_click_label(if classic { "Use classic interface" } else { "Use redesigned interface" })
+        v.describe_click_label(if classic { "Use the classic interface" } else { "Use the modern interface" })
         v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             glyph(mut v, "icon", if classic { "right" } else { "space" }, 18.0, if on { c.accent } else { c.muted })
             let t = ink(mut v, c.text, 14.0, ui.FACE_SEMIBOLD)
-            v.text("name", if classic { "Classic" } else { "Operations" }, t)
+            v.text("name", if classic { "Classic" } else { "Modern" }, t)
             v.space()
             if on { glyph(mut v, "selected", "check", 17.0, c.accent) }
         }
-        line(mut v, "description", if classic { "Original BloodBox shell and pane chrome" } else { "Redesigned navigation, dashboard and tables" }, w - 24.0, c.muted, 12.0, ui.FACE_REGULAR)
+        line(mut v, "description", if classic { "The original, simpler look" } else { "Device list, topology map and detailed charts" }, w - 24.0, c.muted, 12.0, ui.FACE_REGULAR)
     }
 }

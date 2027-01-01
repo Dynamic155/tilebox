@@ -1,0 +1,466 @@
+/// The Devices page: routers nearby and saved ones in a table, with the connection form beside it.
+namespace tilebox.app
+
+@derive(Copy, Eq)
+pub enum Presence { Online, NoAddress, NotSeen }
+
+/// One row of the device table.
+pub struct Device {
+    pub key: str
+    pub name: str
+    pub host: str = ""
+    pub mac: str = ""
+    pub board: str = ""
+    pub version: str = ""
+    pub user: str = ""
+    pub group: str = ""
+    pub used: u64 = 0
+    pub state: Presence = .NotSeen
+    /// Its place in `saved`.
+    pub saved: Option<u64> = .None
+}
+
+pub fn App.near_of(a: App, host: str) -> Option<u64> {
+    for i in 0..a.near.len() { if !a.near[i].address.is_empty() && a.near[i].address == host { return .Some(i) } }
+    .None
+}
+
+pub fn App.saved_device(a: App, i: u64) -> Device {
+    let s = a.saved[i]
+    let d = Device {
+        key: "s$i", name: s.name.clone(), host: s.host.clone(), mac: s.mac.clone(), board: s.board.clone(), version: s.version.clone()
+        user: s.user.clone(), group: s.group.clone(), used: s.used, saved: .Some(i)
+    }
+    if a.near_of(s.host) is .Some(n) {
+        d.state = .Online
+        d.mac = a.near[n].mac.clone()
+        d.board = a.near[n].board.clone()
+        d.version = a.near[n].version.split(" ")[0].clone()
+    }
+    d
+}
+
+/// The rows of the current page, after the search and the filter.
+pub fn App.devices(a: App) -> Vec<Device> {
+    let all: Vec<Device> = []
+    if a.page is .Nearby {
+        for i in 0..a.near.len() {
+            let n = a.near[i]
+            let d = Device {
+                key: "n${n.mac}", name: if n.name.is_empty() { "Unnamed router" } else { n.name.clone() }, host: n.address.clone(), mac: n.mac.clone()
+                board: n.board.clone(), version: n.version.split(" ")[0].clone(), state: if n.address.is_empty() { .NoAddress } else { .Online }
+            }
+            for k in 0..a.saved.len() { if d.saved is .None && a.saved[k].kept && !n.address.is_empty() && a.saved[k].host == n.address { d.saved = .Some(k) } }
+            all.push(d)
+        }
+        let hosts: Vec<str> = []
+        for i in 0..a.saved.len() {
+            let s = a.saved[i]
+            if !s.kept || a.near_of(s.host) is .Some(_) || hosts.contains(s.host) { continue }
+            hosts.push(s.host.clone())
+            all.push(a.saved_device(i))
+        }
+    } else {
+        for i in 0..a.saved.len() { if a.saved[i].kept || a.page is .Recent { all.push(a.saved_device(i)) } }
+        if a.page is .Saved { all.sort_by { x, y => std.text.ascii_lower_str(x.name).cmp(std.text.ascii_lower_str(y.name)) } }
+        if a.page is .Groups {
+            all.sort_by { x, y =>
+                // Routers without a group come last.
+                let one: u8 = if x.group.is_empty() { 1 } else { 0 }
+                let two: u8 = if y.group.is_empty() { 1 } else { 0 }
+                let o = one.cmp(two)
+                if !(o is .Equal) { o } else {
+                    let g = std.text.ascii_lower_str(x.group).cmp(std.text.ascii_lower_str(y.group))
+                    if !(g is .Equal) { g } else { std.text.ascii_lower_str(x.name).cmp(std.text.ascii_lower_str(y.name)) }
+                }
+            }
+        }
+    }
+    let want = std.text.ascii_lower_str(a.device_search.trim())
+    let out: Vec<Device> = []
+    for d in all {
+        if a.device_filter is .Online && !(d.state is .Online) { continue }
+        if a.device_filter is .Remembered && d.saved is .None { continue }
+        if !want.is_empty() && !std.text.ascii_lower_str("${d.name} ${d.host} ${d.mac} ${d.board} ${d.group}").contains(want) { continue }
+        out.push(d.clone())
+    }
+    out
+}
+
+/// Where the sidebar ends and where the connection form begins.
+pub fn App.device_split(a: App) -> (f32, f32) {
+    let form: f32 = if a.w >= 1180.0 { 364.0 } else { 300.0 }
+    (if a.w >= 1060.0 { 210.0 } else { 182.0 }, a.w - form - 10.0)
+}
+
+/// The row under the title bar while no router is connected.
+priv fn page_tabs(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    v.col("pages", placed(0.0, MODERN_SESSIONBAR, vp.w, WORKBAR)) { mut v =>
+        let back = v.style(ui.Style { bg: .Some(c.desk) })
+        v.row("in", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: WORKBAR - 1.0 }, align: .Center, gap: 8.0, style: back, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            press(mut v, c, "devices", "router", "Devices", if a.lab_open { .Ghost } else { .Primary }, .Fixed { pt: 126.0 }, 34.0, .Devices(a.page))
+            press(mut v, c, "lab", "layers", "Router Lab", if a.lab_open { .Primary } else { .Ghost }, .Fixed { pt: 138.0 }, 34.0, if a.lab_open { .LabPage(a.lab_topology) } else { .OpenLab })
+            press(mut v, c, "settings", "gear", "Settings", .Ghost, .Fixed { pt: 118.0 }, 34.0, .OpenSettings)
+        }
+        rule(mut v, c, "line")
+    }
+}
+
+priv fn panel(mut v: ui.View<Msg>, c: Colors) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(c.line), radius: 8.0, clip_children: true })
+}
+
+pub fn devices_page(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
+    let (side, form) = a.device_split()
+    let y = MODERN_TOPBAR
+    let h = vp.h - y - 10.0
+    v.col("lists", placed(10.0, y, side - 20.0, h)) { mut v => device_lists(a, side - 20.0, h, c, mut v) }
+    v.col("found", placed(side, y, form - side - 10.0, h)) { mut v => device_table(a, form - side - 10.0, h, c, mut v) }
+    v.col("connect", placed(form, y, vp.w - form - 10.0, h)) { mut v => connect_form(a, vp.w - form - 10.0, h, c, mut v) }
+}
+
+priv fn device_lists(a: App, w: f32, h: f32, c: Colors, mut v: ui.View<Msg>) {
+    v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: panel(mut v, c), gap: 5.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        for k in [(DevicePage.Nearby, "radar", "Nearby"), (DevicePage.Saved, "bookmark", "Saved routers"), (DevicePage.Recent, "clock", "Recent"), (DevicePage.Groups, "folder", "Groups")] {
+            let on = a.page == k.0
+            let st = v.style(ui.Style {
+                bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.3) } else { c.pane }), radius: 6.0, pad: ui.Insets.xy(11.0, 0.0)
+                hover_bg: .Some(ui.Color.over_srgb(c.pane, if on { c.accent } else { c.text }, if on { 0.36 } else { 0.07 }))
+            })
+            v.row(k.2, ui.Box { w: .Fixed { pt: w - 18.0 }, h: .Fixed { pt: 39.0 }, align: .Center, gap: 13.0, style: st }) { mut v =>
+                v.on_click(.Devices(k.0))
+                v.describe_click_label("Show ${k.2}")
+                glyph(mut v, "i", k.1, 20.0, c.text)
+                line(mut v, "t", k.2, w - 76.0, c.text, 14.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+            }
+        }
+        v.space()
+        flat(mut v, c, "r", w - 18.0)
+        let ok = a.near_problem.is_empty()
+        v.row("state", ui.Box { w: .Fixed { pt: w - 18.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 9.0) }) { mut v =>
+            dot(mut v, "d", if ok { c.good } else { c.warn })
+            line(mut v, "t", if ok { "Discovery active" } else { "Discovery blocked" }, w - 56.0, c.text, 13.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+priv fn page_words(p: DevicePage) -> (str, str) {
+    match p {
+        .Nearby => ("Discover routers", "Devices available on your local network")
+        .Saved => ("Saved routers", "Routers remembered on this computer")
+        .Recent => ("Recent", "The last routers you connected to")
+        .Groups => ("Groups", "Saved routers, sorted by the group you give them")
+    }
+}
+
+priv fn device_columns(p: DevicePage, w: f32) -> Vec<(str, f32)> {
+    let all: Vec<(str, f32, u32)> = if p is .Nearby {
+        [("Status", 84.0, 0), ("Identity", 122.0, 0), ("IP address", 108.0, 0), ("MAC address", 140.0, 3), ("Model", 126.0, 1), ("RouterOS", 62.0, 2)]
+    } else if p is .Recent {
+        [("Status", 84.0, 2), ("Identity", 122.0, 0), ("IP address", 108.0, 0), ("User", 74.0, 3), ("Model", 126.0, 3), ("Last used", 118.0, 1)]
+    } else {
+        [("Status", 84.0, 1), ("Identity", 122.0, 0), ("IP address", 108.0, 0), ("User", 74.0, 2), ("Model", 126.0, 2), ("RouterOS", 62.0, 3)]
+    }
+    let limit: u32 = 3
+    let total: f32 = 0.0
+    while true {
+        total = 0.0
+        for k in all { if k.2 <= limit { total += k.1 + 10.0 } }
+        if total <= w || limit == 0 { break }
+        limit -= 1
+    }
+    let out: Vec<(str, f32)> = []
+    for k in all { if k.2 <= limit { out.push((k.0.clone(), (k.1 + 10.0) * w / total - 10.0)) } }
+    out
+}
+
+priv fn device_cell(a: App, d: Device, name: str) -> str {
+    match name {
+        "Identity" => d.name.clone()
+        "IP address" => if d.host.is_empty() { "None" } else { d.host.clone() }
+        "MAC address" => d.mac.clone()
+        "Model" => d.board.clone()
+        "RouterOS" => d.version.clone()
+        "User" => d.user.clone()
+        "Last used" => {
+            if d.used == 0 { return "" }
+            let today = date_text(a.local(a.now))
+            let day = date_text(d.used)
+            if day == today { "Today ${clock_text(d.used, false)}" } else { "$day ${clock_text(d.used, false)}" }
+        }
+        _ => ""
+    }
+}
+
+priv fn device_table(a: App, w: f32, h: f32, c: Colors, mut v: ui.View<Msg>) {
+    let in_w = w - 2.0
+    let rows = a.devices()
+    let (title, about) = page_words(a.page)
+    v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: panel(mut v, c) }) { mut v =>
+        v.col("head", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 74.0 }, gap: 5.0, pad: ui.Insets { left: 15.0, top: 13.0, right: 15.0, bottom: 0.0 } }) { mut v =>
+            line(mut v, "t", title, in_w - 30.0, c.text, 21.0, ui.FACE_SEMIBOLD)
+            line(mut v, "a", about, in_w - 30.0, c.muted, 13.5, ui.FACE_REGULAR)
+        }
+        rule(mut v, c, "r1")
+        v.row("tools", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 60.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            let small = in_w < 520.0
+            let side: f32 = if small { 100.0 } else { 276.0 }
+            let find = in_w - 24.0 - side
+            let st = v.style(ui.Style { bg: .Some(c.desk), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.18)), hover_border: .Some(c.faint), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+            v.row("search", ui.Box { w: .Fixed { pt: find }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, style: st }) { mut v =>
+                glyph(mut v, "i", "search", 18.0, c.text)
+                let f = v.style(ui.Style { bg: .Some(c.desk), color: .Some(if a.device_search.is_empty() { c.muted } else { c.text }), caret_ink: .Some(c.accent), font: ui.Font.sized(13.5, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 6.0) })
+                v.field("f", "Search routers, IP or MAC", a.device_search, ui.FieldSpec { w: .Fixed { pt: find - 50.0 }, h: .Fixed { pt: 32.0 }, style: f }) { move t => Msg.DeviceSearch(t) }
+            }
+            let which = match a.device_filter { .All => "All devices", .Online => "Online only", .Remembered => "Saved only" }
+            if small {
+                icon_button(mut v, c, "filter", "funnel", which, !(a.device_filter is .All), .ShowMenu(.Devices))
+                icon_button(mut v, c, "again", "refresh", "Search again", false, .Rescan)
+            } else {
+                press_menu(mut v, c, "filter", "funnel", which, 142.0, 36.0, .ShowMenu(.Devices))
+                press(mut v, c, "again", "refresh", "Refresh", .Normal, .Fixed { pt: 110.0 }, 36.0, .Rescan)
+            }
+        }
+        rule(mut v, c, "r2")
+        let can_forget = !(a.page is .Nearby)
+        let cols = device_columns(a.page, in_w - 37.0 - if can_forget { 30.0 } else { 0.0 })
+        let hs = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c.pane, c.raised, 0.6)) })
+        v.row("cols", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 37.0 }, align: .Center, gap: 10.0, style: hs, pad: ui.Insets { left: 25.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            for k in cols { line(mut v, k.0, k.0, k.1, c.text, 13.0, ui.FACE_MEDIUM) }
+        }
+        rule(mut v, c, "r3")
+        v.scroll("rows", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: h - 74.0 - 60.0 - 37.0 - 48.0 } }) { mut v =>
+            if rows.is_empty() {
+                let (one, two) = nothing(a)
+                v.col("none", ui.Box { w: .Fixed { pt: in_w }, gap: 6.0, pad: ui.Insets.xy(20.0, 22.0) }) { mut v =>
+                    line(mut v, "a", one, in_w - 40.0, c.text, 14.0, ui.FACE_MEDIUM)
+                    let m = ink(mut v, c.muted, 13.0, ui.FACE_REGULAR)
+                    v.text_box("b", two, .Fixed { pt: in_w - 40.0 }, .Hug, m)
+                }
+            }
+            let group = "?"
+            for i in 0..rows.len() {
+                let d = rows[i]
+                if a.page is .Groups && d.group != group {
+                    group = d.group.clone()
+                    v.row("g$i", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                        glyph(mut v, "i", "folder", 16.0, c.muted)
+                        line(mut v, "t", if group.is_empty() { "No group" } else { group }, in_w - 80.0, c.text, 13.0, ui.FACE_SEMIBOLD)
+                    }
+                    rule(mut v, c, "gr$i")
+                }
+                device_row(a, d, cols, in_w, can_forget, c, mut v)
+                rule(mut v, c, "line$i")
+            }
+        }
+        rule(mut v, c, "r4")
+        v.row("foot", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 42.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            let t = ink(mut v, c.muted, 12.5, ui.FACE_REGULAR)
+            v.text("n", if rows.len() == 1 { "1 device" } else if a.page is .Nearby { "${rows.len()} devices found" } else { "${rows.len()} devices" }, t)
+            v.space()
+            if in_w > 560.0 && a.near_at > 0 && a.wall != 0 {
+                let at = a.local(a.near_at)
+                v.text("at", "Last updated: ${date_text(at)} ${clock_text(at, true)}", t)
+                upright(mut v, c, "e", 16.0)
+            }
+            if in_w > 360.0 { v.text("safe", "Passwords are never saved", t) }
+        }
+    }
+}
+
+priv fn nothing(a: App) -> (str, str) {
+    if !a.device_search.trim().is_empty() || !(a.device_filter is .All) { return ("Nothing matches", "Clear the search, or choose All devices.") }
+    match a.page {
+        .Nearby => if a.near_problem.is_empty() { ("Searching for routers", "Routers on the same network show up here within a few seconds. You can also type an address on the right.") } else { ("Cannot search for routers", a.near_problem.clone()) }
+        .Saved => ("No saved routers yet", "Connect to a router with Remember router ticked and it is kept here.")
+        .Recent => ("Nothing here yet", "Routers you connect to are listed here.")
+        .Groups => ("No groups yet", "Save a router, then type a group for it on the right.")
+    }
+}
+
+priv fn device_row(a: App, d: Device, cols: Vec<(str, f32)>, w: f32, can_forget: bool, c: Colors, mut v: ui.View<Msg>) {
+    let on = !d.host.is_empty() && d.host == a.host && (d.user.is_empty() || d.user == a.user)
+    let st = v.style(ui.Style {
+        bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.24) } else { c.pane })
+        hover_bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.29) } else { ui.Color.over_srgb(c.pane, c.text, 0.05) })
+    })
+    v.row(d.key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        v.on_click(if d.saved is .Some(i) { .UseSaved(i) } else { .UseNear(d.mac.clone()) })
+        v.describe_click_label("Choose ${d.name}")
+        let rail = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.pane.with_alpha(0.0) }) })
+        v.rect("rail", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 38.0 }, style: rail })
+        v.spacer("s", .Fixed { pt: 0.0 }, .Fixed { pt: 1.0 })
+        for k in cols {
+            if k.0 == "Status" {
+                let (tone, word) = match d.state { .Online => (c.good, "Online"), .NoAddress => (c.warn, "No IP"), .NotSeen => (c.faint, "Not seen") }
+                v.row("Status", ui.Box { w: .Fixed { pt: k.1 }, align: .Center, gap: 9.0 }) { mut v =>
+                    dot(mut v, "d", tone)
+                    line(mut v, "t", word, k.1 - 18.0, if d.state is .Online { c.text } else { c.muted }, 13.0, ui.FACE_REGULAR)
+                }
+            } else {
+                line(mut v, k.0, device_cell(a, d, k.0), k.1, c.text, 13.0, ui.FACE_REGULAR)
+            }
+        }
+        if can_forget && d.saved is .Some(i) { icon_button(mut v, c, "x", "xmark", "Forget ${d.name}", false, .Forget(i)) }
+    }
+}
+
+priv fn heading_field(mut v: ui.View<Msg>, c: Colors, key: str, label: str, w: f32, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 5.0 }) { mut v =>
+        line(mut v, "label", label, w, c.text, 12.5, ui.FACE_REGULAR)
+        body(mut v)
+    }
+}
+
+/// The style of a field on the connection form.
+priv fn entry(mut v: ui.View<Msg>, c: Colors, empty: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c.desk), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.25)), hover_border: .Some(c.faint), pressed_border: .Some(c.accent)
+        radius: 6.0, color: .Some(if empty { c.faint } else { c.text }), caret_ink: .Some(c.accent), pad: ui.Insets.xy(11.0, 6.0), font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+    })
+}
+
+priv fn connect_form(a: App, w: f32, h: f32, c: Colors, mut v: ui.View<Msg>) {
+    let in_w = w - 30.0
+    let busy = a.phase is .Connecting
+    let chosen: Option<Device> = .None
+    for d in a.devices() { if chosen is .None && !d.host.is_empty() && d.host == a.host { chosen = .Some(d.clone()) } }
+    v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: panel(mut v, c) }) { mut v =>
+        v.scroll("body", ui.Box { w: .Fixed { pt: w - 2.0 }, h: .Fixed { pt: h - 2.0 }, gap: 10.0, pad: ui.Insets { left: 14.0, top: 13.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+            line(mut v, "title", "Connection", in_w, c.text, 19.0, ui.FACE_SEMIBOLD)
+            v.row("who", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 46.0 }, align: .Center, gap: 16.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                glyph(mut v, "i", "router", 38.0, c.text)
+                v.col("t", ui.Box { w: .Fixed { pt: in_w - 74.0 }, gap: 4.0 }) { mut v =>
+                    let (name, note): (str, str) = if chosen is .Some(d) { (d.name.clone(), if d.board.is_empty() { d.host.clone() } else { "${d.board}  ·  ${d.host}" }) }
+                        else if a.host.is_empty() { ("No router chosen", "Pick one, or type an address") } else { (a.host.clone(), "Typed address") }
+                    line(mut v, "a", name, in_w - 74.0, c.text, 15.5, ui.FACE_SEMIBOLD)
+                    line(mut v, "b", note, in_w - 74.0, c.muted, 12.5, ui.FACE_REGULAR)
+                }
+            }
+            flat(mut v, c, "r", in_w)
+            line(mut v, "sub", "Connect to router", in_w, c.text, 15.5, ui.FACE_SEMIBOLD)
+            heading_field(mut v, c, "host", "Address", in_w) { mut v =>
+                let st = entry(mut v, c, a.host.is_empty())
+                v.field("f", "192.168.88.1", a.host, ui.FieldSpec { h: .Fixed { pt: 33.0 }, style: st }) { move t => Msg.Host(t) }
+                v.on_key(.Enter, ui.Mods {}, .Connect)
+            }
+            heading_field(mut v, c, "user", "Username", in_w) { mut v =>
+                let st = entry(mut v, c, a.user.is_empty())
+                v.field("f", "admin", a.user, ui.FieldSpec { h: .Fixed { pt: 33.0 }, style: st }) { move t => Msg.User(t) }
+                v.on_key(.Enter, ui.Mods {}, .Connect)
+            }
+            heading_field(mut v, c, "pass", "Password", in_w) { mut v => hidden_field(a, in_w, c, mut v) }
+            heading_field(mut v, c, "how", "Protocol", in_w) { mut v =>
+                let st = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.25)), radius: 6.0, clip_children: true })
+                v.row("pick", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 35.0 }, style: st }) { mut v =>
+                    for k in [(true, "lock", "API-SSL"), (false, "tree", "API")] {
+                        let on = a.secure == k.0
+                        let half = (in_w - 2.0) / 2.0
+                        let s = v.style(ui.Style {
+                            bg: .Some(if on { ui.Color.over_srgb(c.pane, c.accent, 0.42) } else { c.pane }), border_w: if on { 1.5 } else { 0.0 }, border: .Some(c.accent), radius: 5.0
+                            hover_bg: .Some(ui.Color.over_srgb(c.pane, if on { c.accent } else { c.text }, if on { 0.48 } else { 0.07 }))
+                        })
+                        v.row(k.2, ui.Box { w: .Fixed { pt: half }, h: .Fixed { pt: 33.0 }, align: .Center, justify: .Center, gap: 9.0, style: s }) { mut v =>
+                            v.on_click(.TlsMode(k.0))
+                            v.describe_click_label(if k.0 { "Encrypted API" } else { "Plain API, not encrypted" })
+                            glyph(mut v, "i", k.1, 16.0, c.text)
+                            let t = ink(mut v, c.text, 13.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                            v.text("t", k.2, t)
+                        }
+                    }
+                }
+            }
+            heading_field(mut v, c, "port", "Port", in_w) { mut v =>
+                v.stack("box", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 33.0 } }) { mut v =>
+                    let st = entry(mut v, c, a.port.is_empty())
+                    v.field("f", if a.secure { "8729" } else { "8728" }, a.port, ui.FieldSpec { w: .Fixed { pt: in_w }, h: .Fixed { pt: 33.0 }, style: st }) { move t => Msg.Port(t) }
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                    for k in [(true, "up", 2.0f32), (false, "down", 17.0)] {
+                        v.col(k.1, placed(in_w - 30.0, k.2, 24.0, 14.0)) { mut v =>
+                            v.row("b", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.PortStep(k.0))
+                                v.describe_click_label(if k.0 { "Next port" } else { "Previous port" })
+                                glyph(mut v, "i", k.1, 13.0, c.text)
+                            }
+                        }
+                    }
+                }
+            }
+            if a.secure {
+                let st = v.style(ui.Style { bg: .Some(c.pane), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.18)), radius: 6.0, hover_border: .Some(c.faint), pad: ui.Insets.xy(12.0, 0.0) })
+                v.row("ca", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+                    v.on_click(.OpenCa)
+                    v.describe_click_label("Trusted CA certificate")
+                    glyph(mut v, "i", if a.ca_open { "down" } else { "next" }, 14.0, c.text)
+                    line(mut v, "t", "Trusted CA", 76.0, c.text, 13.5, ui.FACE_MEDIUM)
+                    line(mut v, "n", if a.ca_path.trim().is_empty() { "(none chosen)" } else { "(${last_part(a.ca_path)})" }, in_w - 144.0, c.muted, 13.0, ui.FACE_REGULAR)
+                }
+                if a.ca_open {
+                    heading_field(mut v, c, "ca-path", "Path to the CA certificate (.pem)", in_w) { mut v =>
+                        let st = entry(mut v, c, a.ca_path.is_empty())
+                        v.field("f", "Path to CA PEM file", a.ca_path, ui.FieldSpec { h: .Fixed { pt: 33.0 }, style: st }) { move t => Msg.CaPath(t) }
+                        v.on_key(.Enter, ui.Mods {}, .Connect)
+                    }
+                }
+            } else {
+                let s = ink(mut v, c.warn, 12.0, ui.FACE_REGULAR)
+                v.text_box("plain", "Not encrypted: the password can be read on the way. Use it only on a network you trust.", .Fixed { pt: in_w }, .Hug, s)
+            }
+            v.row("keep", ui.Box { w: .Fixed { pt: in_w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                v.on_click(.Remember)
+                v.describe_click_label(if a.remember { "Remember router, on" } else { "Remember router, off" })
+                let st = v.style(ui.Style { bg: .Some(if a.remember { c.fill } else { c.desk }), border_w: 1.0, border: .Some(if a.remember { c.fill } else { c.faint }), radius: 4.0 })
+                v.row("box", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                    if a.remember { glyph(mut v, "i", "check", 15.0, c.on_accent) }
+                }
+                line(mut v, "t", "Remember router", in_w - 40.0, c.text, 13.5, ui.FACE_REGULAR)
+            }
+            if a.remember && !(a.page is .Nearby) {
+                heading_field(mut v, c, "group", "Group (optional)", in_w) { mut v =>
+                    let st = entry(mut v, c, a.group.is_empty())
+                    v.field("f", "For example Head office", a.group, ui.FieldSpec { h: .Fixed { pt: 33.0 }, style: st }) { move t => Msg.Group(t) }
+                }
+            }
+            if !a.problem.is_empty() {
+                let s = ink(mut v, c.bad, 12.5, ui.FACE_MEDIUM)
+                v.text_box("problem", a.problem, .Fixed { pt: in_w }, .Hug, s)
+            }
+            if busy { press(mut v, c, "stop", "", "Connecting. Click to cancel", .Normal, .Fixed { pt: in_w }, 39.0, .Cancel) }
+            else { press(mut v, c, "go", "plug", "Connect", .Primary, .Fixed { pt: in_w }, 39.0, .Connect) }
+            press(mut v, c, "lab", "layers", "Open Router Lab", .Normal, .Fixed { pt: in_w }, 37.0, .OpenLab)
+        }
+    }
+}
+
+priv fn last_part(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == 92 { cut = i + 1 } }
+    path[cut..].clone()
+}
+
+/// The password, as dots unless the eye is open.
+priv fn hidden_field(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    let n: u64 = 0
+    for _c in a.password.value.chars() { n += 1 }
+    let font = ui.Font.sized(13.5, if n == 0 { ui.FACE_REGULAR } else { ui.FACE_MONO })
+    v.stack("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 33.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(c.desk), border_w: 1.0, border: .Some(ui.Color.over_srgb(c.line, c.text, 0.25)), hover_border: .Some(c.faint), pressed_border: .Some(c.accent)
+            radius: 6.0, color: .Some(if n == 0 { c.faint } else if a.reveal { c.text } else { c.desk.with_alpha(0.0) }), caret_ink: .Some(c.accent)
+            pad: ui.Insets { left: 11.0, top: 6.0, right: 40.0, bottom: 6.0 }, font
+        })
+        v.text_field("f", "Password", a.password, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: 33.0 }, style: st }) { move change => Msg.Password(move change) }
+        v.on_key(.Enter, ui.Mods {}, .Connect)
+        v.describe(0, "")
+        if n > 0 && !a.reveal {
+            let dots = ""
+            for _i in 0..std.num.min(n, 30) { dots.push("•") }
+            let over = v.style(ui.Style { color: .Some(c.text), font, pad: ui.Insets.xy(11.0, 8.0) })
+            v.text("dots", dots, over)
+            v.decorative()
+        }
+        v.col("eye", placed(w - 33.0, 3.0, 27.0, 27.0)) { mut v =>
+            icon_button(mut v, c, "b", if a.reveal { "eye" } else { "eye.off" }, if a.reveal { "Hide the password" } else { "Show the password" }, false, .Reveal)
+        }
+    }
+}

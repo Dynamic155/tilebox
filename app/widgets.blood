@@ -47,7 +47,7 @@ priv enum Kind { Primary, Normal, Ghost, Danger }
 
 priv fn button(mut v: ui.View<Msg>, c: Colors, key: str, label: str, kind: Kind, w: ui.Sizing, move msg: Msg) {
     let (bg, fg, edge): (ui.Color, ui.Color, ui.Color) = match kind {
-        .Primary => (c.accent, c.on_accent, c.accent)
+        .Primary => (c.fill, c.on_accent, c.fill)
         .Normal => (c.raised, c.text, c.line)
         .Ghost => (c.raised.with_alpha(0.0), c.muted, c.line.with_alpha(0.0))
         .Danger => (ui.Color.over_srgb(c.pane, c.bad, 0.16), c.bad, ui.Color.over_srgb(c.pane, c.bad, 0.4))
@@ -100,7 +100,8 @@ priv fn field_style(mut v: ui.View<Msg>, c: Colors, empty: bool) -> ui.StyleId {
 
 /// A line chart of received and sent traffic that share one scale.
 priv fn chart(mut v: ui.View<Msg>, c: Colors, key: str, size: ui.Size, t: Traffic, grid: bool) {
-    let range = if size.h > 160.0 { PAST } else { 48u64 }
+    // A canvas holds 256 lines, which two long series would overflow.
+    let range = if size.h > 160.0 { 120u64 } else { 48u64 }
     let peak: u64 = 1000
     for x in t.rx_past.view_of()[t.rx_past.len() - std.num.min(t.rx_past.len(), range)..] { if x > peak { peak = x } }
     for x in t.tx_past.view_of()[t.tx_past.len() - std.num.min(t.tx_past.len(), range)..] { if x > peak { peak = x } }

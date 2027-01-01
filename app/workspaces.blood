@@ -27,6 +27,8 @@ pub struct SavedLayout {
     pub lab_node: u64 = 0
     pub secure: bool = false
     pub active: u64 = 0
+    /// 1 once saved by a version that starts with five workspaces.
+    pub design: u64 = 0
     pub spaces: Vec<SavedSpace> = []
 }
 
@@ -43,6 +45,18 @@ pub fn valid_space_name(name: str) -> bool {
     true
 }
 
+/// The workspaces every router began with before Operations was added.
+priv fn untouched(l: SavedLayout) -> bool {
+    let names: Vec<str> = ["Home", "Network", "Firewall", "Lab"]
+    let screens: Vec<Vec<u64>> = [[OVERVIEW, INTERFACES, LOG], [ADDRESSES, ROUTES, LEASES], [FILTER, NAT, LISTS], [COMMAND]]
+    if l.spaces.len() != 4 { return false }
+    for i in 0..4u64 {
+        if l.spaces[i].name != names[i] || l.spaces[i].panes.len() != screens[i].len() { return false }
+        for p in l.spaces[i].panes { if !screens[i].contains(p.screen) { return false } }
+    }
+    true
+}
+
 /// Capture all workspaces, not just the selected tab.
 pub fn App.keep_layout(mut a: App) {
     if !(a.phase is .Online) || a.spaces.is_empty() || a.spaces.len() > MAX_SPACES { return }
@@ -51,7 +65,7 @@ pub fn App.keep_layout(mut a: App) {
         host: if demo { "" } else { a.host.clone() }
         port: if demo { "" } else { a.port.clone() }
         user: if demo { "" } else { a.user.clone() }
-        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, lab_node: if demo { a.lab_node } else { 0 }, secure: !demo && a.secure, active: a.space
+        demo, preset: if demo { a.demo_preset.clone() } else { "office" }, lab_node: if demo { a.lab_node } else { 0 }, secure: !demo && a.secure, active: a.space, design: 1
     }
     for s in a.spaces {
         let saved = SavedSpace { name: s.name.clone(), nodes: s.tree.snapshot(), focus: s.focus }
@@ -111,6 +125,8 @@ pub fn App.restore_layout(mut a: App) -> bool {
         if a.layout_matches(l) && valid_layout(l) { saved = .Some(l.clone()); break }
     }
     let .Some(l) = saved else { return false }
+    // Someone who never changed the old arrangement gets the new one.
+    if l.design == 0 && untouched(l) { return false }
     a.panes.clear()
     a.spaces.clear()
     a.last_pane = 0

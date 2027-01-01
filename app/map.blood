@@ -1,0 +1,180 @@
+/// The topology map: ways out on the left, this router in the middle, and what hangs off it on the
+/// right. Everything comes from the router's own routes, addresses, interfaces and neighbours.
+namespace tilebox.app
+
+pub struct Node {
+    pub title: str
+    pub note: str
+    pub icon: str
+    pub tone: Tone
+    /// The interface it is reached through.
+    pub face: str
+}
+
+/// The interface whose network holds `ip`, and the router's address on it.
+pub fn App.face_for(a: App, ip: str) -> Option<(str, str)> {
+    for r in a.feeds[ADDRESSES].rows {
+        if r.is_on("disabled") { continue }
+        let .Some(p) = tilebox.ros.parse_prefix(r.get("address")) else { continue }
+        let .Some(q) = tilebox.ros.parse_prefix("$ip/${p.bits}") else { continue }
+        if p.network_text() == q.network_text() { return .Some((r.get("interface"), p.ip.text())) }
+    }
+    .None
+}
+
+pub fn App.face_address(a: App, face: str) -> str {
+    for r in a.feeds[ADDRESSES].rows { if r.get("interface") == face && !r.is_on("disabled") { return r.get("address") } }
+    ""
+}
+
+pub fn App.face_row(a: App, face: str) -> Option<u64> {
+    let rows = a.feeds[INTERFACES].rows
+    for i in 0..rows.len() { if rows[i].get("name") == face { return .Some(i) } }
+    .None
+}
+
+/// One node for each default route.
+pub fn App.ways_out(a: App) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for r in a.feeds[ROUTES].rows {
+        if r.get("dst-address") != "0.0.0.0/0" || r.is_on("disabled") { continue }
+        let gate = r.get("gateway").split("%")[0].clone()
+        let (face, ip): (str, str) = if a.face_row(gate) is .Some(_) { (gate.clone(), a.face_address(gate)) }
+            else if a.face_for(gate) is .Some(hit) { (hit.0.clone(), hit.1.clone()) } else { ("", gate.clone()) }
+        let twice = false
+        for n in out { if !face.is_empty() && n.face == face { twice = true } }
+        if twice { continue }
+        let note = a.face_note(face)
+        let running = if a.face_row(face) is .Some(i) { a.feeds[INTERFACES].rows[i].is_on("running") } else { true }
+        let low = std.text.ascii_lower_str("$note $face")
+        out.push(Node {
+            title: if !note.is_empty() { note.clone() } else if face.is_empty() { "Default route" } else { face.clone() }
+            note: if ip.is_empty() { face.clone() } else { ip }, face
+            icon: if low.contains("lte") || low.contains("5g") || low.contains("4g") { "tower" } else { "cloud" }
+            tone: if !running { .Bad } else if r.is_on("active") { .Good } else { .Warn }
+        })
+    }
+    out
+}
+
+/// Neighbours, then VLANs and tunnels.
+pub fn App.attached(a: App) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for r in a.feeds[NEIGHBORS].rows {
+        let name = r.get("identity")
+        let board = std.text.ascii_lower_str(r.get("board"))
+        let air = board.contains("ap") || board.contains("wifi") || board.contains("sxt") || board.contains("lhg")
+        let at = r.get("address")
+        out.push(Node {
+            title: if name.is_empty() { r.get("mac-address") } else { name }, note: if at.is_empty() { r.get("board") } else { at }
+            icon: if air { "wifi" } else { "rack" }, tone: .Good, face: r.get("interface").split(",")[0].clone()
+        })
+    }
+    for r in a.feeds[INTERFACES].rows {
+        let kind = r.get("type")
+        let tunnel = kind.starts_with("wg") || kind.contains("l2tp") || kind.contains("ovpn") || kind.contains("gre") || kind.contains("eoip") || kind.contains("sstp") || kind.contains("pptp")
+        if kind != "vlan" && !tunnel { continue }
+        let name = r.get("name")
+        let at = a.face_address(name)
+        let net = if tilebox.ros.parse_prefix(at) is .Some(p) { "${p.network_text()}/${p.bits}" } else { r.get("comment") }
+        out.push(Node {
+            title: name.clone(), note: net, icon: if tunnel { "lock" } else { "layers" }, face: name
+            tone: if r.is_on("disabled") { .Quiet } else if r.is_on("running") { .Good } else { .Bad }
+        })
+    }
+    out
+}
+
+priv fn node_box(mut v: ui.View<Msg>, c: Colors, key: str, n: Node, w: f32, h: f32, on: bool) {
+    let edge = if n.tone is .Warn | .Bad { ui.Color.over_srgb(c.pane, c.tone(n.tone), 0.75) } else if on { c.accent } else { ui.Color.over_srgb(c.line, c.text, 0.25) }
+    let st = v.style(ui.Style {
+        bg: .Some(if n.tone is .Warn | .Bad { ui.Color.over_srgb(c.pane, c.tone(n.tone), 0.07) } else { c.raised }), border_w: 1.0, border: .Some(edge), radius: 7.0
+        hover_bg: .Some(ui.Color.over_srgb(c.raised, c.text, 0.07)), pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        if !n.face.is_empty() {
+            v.on_click(.OpenMonitor(n.face.clone()))
+            v.describe_click_label("Show the traffic of ${n.face}")
+        }
+        glyph(mut v, "i", n.icon, 22.0, c.text)
+        v.col("t", ui.Box { w: .Fixed { pt: w - 54.0 }, gap: 2.0 }) { mut v =>
+            line(mut v, "a", n.title, w - 54.0, c.text, 12.5, ui.FACE_SEMIBOLD)
+            line(mut v, "b", n.note, w - 54.0, c.text, 11.5, ui.FACE_REGULAR)
+        }
+    }
+}
+
+priv fn rows_y(i: u64, n: u64, h: f32, node: f32) -> f32 {
+    let step = h / n.to_f32()
+    step * i.to_f32() + (step - node) / 2.0
+}
+
+pub fn topology_map(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {
+    let w = room.w
+    if w < 400.0 || room.h < 150.0 { topology(a, room, c, mut v); return }
+    // Leaves the heading of the port list in sight, so it is clear that there is more.
+    let h = room.h - 34.0
+    let node_h: f32 = 44.0
+    let node_w = std.num.min(w * 0.275, 168.0)
+    let fits = std.num.max((h / (node_h + 9.0)).to_u64(), 1)
+    let left = a.ways_out()
+    let right = a.attached()
+    let ln = std.num.min(left.len(), fits)
+    let more = right.len() > fits
+    let rn = if more { fits - 1 } else { right.len() }
+    let slots = if more { fits } else { rn }
+    let x1: f32 = 18.0
+    let x2 = (w - node_w) / 2.0
+    let x3 = w - node_w - 22.0
+    let mid = h / 2.0
+    v.scroll("graph", ui.Box { h: .Fixed { pt: room.h } }) { mut v =>
+        v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+            v.canvas("links", ui.Size { w, h }) { mut g, _t =>
+                for i in 0..ln + rn {
+                    let out = i < ln
+                    let k = if out { i } else { i - ln }
+                    let tone = if out { left[k].tone } else { right[k].tone }
+                    let ink = if tone is .Quiet { c.faint } else { c.tone(tone) }
+                    let y = rows_y(k, if out { ln } else { slots }, h, node_h) + node_h / 2.0
+                    let a = if out { ui.canvas.Pt { x: x1 + node_w, y } } else { ui.canvas.Pt { x: x3, y } }
+                    let b = ui.canvas.Pt { x: if out { x2 } else { x2 + node_w }, y: mid }
+                    let half = (a.x + b.x) / 2.0
+                    let pen = ui.canvas.StrokeStyle { width: 1.6, ink }
+                    g.cubic_bezier(a, ui.canvas.Pt { x: half, y: a.y }, ui.canvas.Pt { x: half, y: b.y }, b, pen)
+                    g.ring(a, 2.0, 0.0, 6.2831, 1.0, ui.canvas.StrokeStyle { width: 4.0, ink })
+                }
+            }
+            for i in 0..ln {
+                v.col("l$i", placed(x1, rows_y(i, ln, h, node_h), node_w, node_h)) { mut v => node_box(mut v, c, "n", left[i], node_w, node_h, false) }
+            }
+            if ln == 0 && a.feeds[ROUTES].loaded {
+                v.col("none", placed(x1, mid - 8.0, node_w, 18.0)) { mut v => line(mut v, "t", "No default route", node_w, c.muted, 12.0, ui.FACE_REGULAR) }
+            }
+            for i in 0..rn {
+                v.col("r$i", placed(x3, rows_y(i, slots, h, node_h), node_w, node_h)) { mut v => node_box(mut v, c, "n", right[i], node_w, node_h, false) }
+            }
+            if more {
+                v.col("more", placed(x3, rows_y(rn, slots, h, node_h), node_w, node_h)) { mut v =>
+                    press(mut v, c, "b", "", "${right.len() - rn} more", .Normal, .Fixed { pt: node_w }, 30.0, .Do(.Open(INTERFACES)))
+                }
+            }
+            v.col("me", placed(x2, mid - 25.0, node_w, 50.0)) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c.raised, c.accent, 0.06)), border_w: 2.0, border: .Some(c.accent), radius: 8.0, pad: ui.Insets.xy(10.0, 0.0) })
+                v.row("box", ui.Box { w: .Fixed { pt: node_w }, h: .Fixed { pt: 50.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+                    glyph(mut v, "i", "rack", 26.0, c.text)
+                    v.col("t", ui.Box { w: .Fixed { pt: node_w - 60.0 }, gap: 2.0 }) { mut v =>
+                        line(mut v, "a", a.router_name(), node_w - 60.0, c.text, 13.5, ui.FACE_SEMIBOLD)
+                        let model = if a.feeds[RESOURCE].rows.is_empty() { "This router" } else { a.feeds[RESOURCE].rows[0].get("board-name") }
+                        line(mut v, "b", model, node_w - 60.0, c.text, 11.5, ui.FACE_REGULAR)
+                    }
+                }
+            }
+        }
+        v.row("ports-title", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            let t = ink(mut v, c.muted, 12.5, ui.FACE_MEDIUM)
+            v.text("t", "Ports and their neighbours", t)
+            glyph(mut v, "i", "down", 12.0, c.faint)
+        }
+        v.col("ports", ui.Box { w: .Fixed { pt: w }, gap: 8.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 14.0 } }) { mut v => topology_ports(a, w - 28.0, c, mut v) }
+    }
+}

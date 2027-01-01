@@ -3,14 +3,14 @@ namespace tilebox.app
 
 pub fn sessionbar(a: App, c: Colors, mut v: ui.View<Msg>, vp: ui.Size) {
     let surface = v.style(ui.Style { bg: .Some(c.raised) })
-    v.row("sessions", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: SESSIONBAR }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: surface }) { mut v =>
+    v.row("sessions", ui.Box { w: .Fixed { pt: vp.w }, h: .Fixed { pt: SESSIONBAR }, align: .Center, gap: 4.0, pad: ui.Insets { left: title_left() + 8.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: surface }) { mut v =>
         for t in a.tabs {
             let on = t.id == a.session_id
             let style = v.style(ui.Style {
                 bg: .Some(if on { c.pane } else { c.raised }), hover_bg: .Some(c.pane), radius: 6.0
                 border: .Some(if on { c.accent } else { c.line }), border_w: 1.0, pad: ui.Insets.xy(7.0, 0.0)
             })
-            v.row("tab${t.id}", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, style }) { mut v =>
+            v.row("tab${t.id}", ui.Box { w: .Fixed { pt: CLASSIC_TAB - 4.0 }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, style }) { mut v =>
                 v.on_click(.SwitchSession(t.id))
                 dot(mut v, "st", if t.phase is .Online { c.good } else if t.phase is .Connecting { c.warn } else { c.faint })
                 line(mut v, "name", t.title, 88.0, if on { c.text } else { c.muted }, 12.0, ui.FACE_MEDIUM)
@@ -52,45 +52,50 @@ pub fn topology(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>)
             small_heading(mut v, c, "root", a.router_name(), w - 24.0)
             line(mut v, "hint", "Local router · observed adjacencies", w - 24.0, c.muted, 12.0, ui.FACE_REGULAR)
         }
-        for f in [INTERFACES, NEIGHBORS, BRIDGE_PORTS] {
-            if !a.feeds[f].problem.is_empty() { line(mut v, "err$f", "Could not read ${a.screens[f].title}", w, c.warn, 12.0, ui.FACE_MEDIUM) }
-        }
-        let n: u64 = 0
-        for face in a.feeds[INTERFACES].rows.view_of()[..std.num.min(a.feeds[INTERFACES].rows.len(), 48)] {
-            let name = face.get("name")
-            let neighbors: Vec<tilebox.ros.Record> = []
-            for r in a.feeds[NEIGHBORS].rows { if r.get("interface") == name && neighbors.len() < 8 { neighbors.push(r.clone()) } }
-            let membership = ""
-            for r in a.feeds[BRIDGE_PORTS].rows { if r.get("interface") == name { membership = "Bridge: ${r.get("bridge")} · PVID ${r.get("pvid")}" } }
-            let half = std.num.max(w * 0.46 - 8.0, 60.0)
-            v.row_ix(n, ui.Box { w: .Fixed { pt: w }, gap: 8.0, align: .Center }) { mut v =>
-                v.canvas("link", ui.Size { w: 22.0, h: 48.0 }) { mut g, _t =>
-                    g.line(ui.canvas.Pt { x: 4.0, y: 0.0 }, ui.canvas.Pt { x: 4.0, y: 48.0 }, ui.canvas.StrokeStyle { width: 1.5, ink: c.line })
-                    g.line(ui.canvas.Pt { x: 4.0, y: 24.0 }, ui.canvas.Pt { x: 22.0, y: 24.0 }, ui.canvas.StrokeStyle { width: 1.5, ink: c.accent })
-                }
-                v.col("port", ui.Box { w: .Fixed { pt: half }, gap: 3.0, style: router_row(mut v, c, name == a.monitor_name) }) { mut v =>
-                    v.on_click(.MonitorInterface(name.clone()))
-                    line(mut v, "name", name, half - 12.0, c.text, 13.0, ui.FACE_MEDIUM)
-                    line(mut v, "type", if membership.is_empty() { face.get("type") } else { membership }, half - 12.0, c.muted, 11.5, ui.FACE_REGULAR)
-                }
-                v.col("peers", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-                    if neighbors.is_empty() { line(mut v, "none", "No advertised neighbor", half, c.faint, 11.5, ui.FACE_REGULAR) }
-                    for i in 0..std.num.min(neighbors.len(), 16) {
-                        let r = neighbors[i]
-                        let st = router_row(mut v, c, false)
-                        v.col("peer$i", ui.Box { w: .Fill, gap: 2.0, style: st }) { mut v =>
-                            let title = r.get("identity")
-                            line(mut v, "name", if title.is_empty() { r.get("mac-address") } else { title }, half - 12.0, c.text, 12.5, ui.FACE_MEDIUM)
-                            line(mut v, "ip", r.get("address"), half - 12.0, c.muted, 11.5, ui.FACE_REGULAR)
-                        }
+        topology_ports(a, w, c, mut v)
+    }
+}
+
+/// Every port with its bridge and the neighbours heard on it.
+priv fn topology_ports(a: App, w: f32, c: Colors, mut v: ui.View<Msg>) {
+    for f in [INTERFACES, NEIGHBORS, BRIDGE_PORTS] {
+        if !a.feeds[f].problem.is_empty() { line(mut v, "err$f", "Could not read ${a.screens[f].title}", w, c.warn, 12.0, ui.FACE_MEDIUM) }
+    }
+    let n: u64 = 0
+    for face in a.feeds[INTERFACES].rows.view_of()[..std.num.min(a.feeds[INTERFACES].rows.len(), 48)] {
+        let name = face.get("name")
+        let neighbors: Vec<tilebox.ros.Record> = []
+        for r in a.feeds[NEIGHBORS].rows { if r.get("interface") == name && neighbors.len() < 8 { neighbors.push(r.clone()) } }
+        let membership = ""
+        for r in a.feeds[BRIDGE_PORTS].rows { if r.get("interface") == name { membership = "Bridge: ${r.get("bridge")} · PVID ${r.get("pvid")}" } }
+        let half = std.num.max(w * 0.46 - 8.0, 60.0)
+        v.row_ix(n, ui.Box { w: .Fixed { pt: w }, gap: 8.0, align: .Center }) { mut v =>
+            v.canvas("link", ui.Size { w: 22.0, h: 48.0 }) { mut g, _t =>
+                g.line(ui.canvas.Pt { x: 4.0, y: 0.0 }, ui.canvas.Pt { x: 4.0, y: 48.0 }, ui.canvas.StrokeStyle { width: 1.5, ink: c.line })
+                g.line(ui.canvas.Pt { x: 4.0, y: 24.0 }, ui.canvas.Pt { x: 22.0, y: 24.0 }, ui.canvas.StrokeStyle { width: 1.5, ink: c.accent })
+            }
+            v.col("port", ui.Box { w: .Fixed { pt: half }, gap: 3.0, style: router_row(mut v, c, name == a.monitor_name) }) { mut v =>
+                v.on_click(.MonitorInterface(name.clone()))
+                line(mut v, "name", name, half - 12.0, c.text, 13.0, ui.FACE_MEDIUM)
+                line(mut v, "type", if membership.is_empty() { face.get("type") } else { membership }, half - 12.0, c.muted, 11.5, ui.FACE_REGULAR)
+            }
+            v.col("peers", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                if neighbors.is_empty() { line(mut v, "none", "No advertised neighbor", half, c.faint, 11.5, ui.FACE_REGULAR) }
+                for i in 0..std.num.min(neighbors.len(), 16) {
+                    let r = neighbors[i]
+                    let st = router_row(mut v, c, false)
+                    v.col("peer$i", ui.Box { w: .Fill, gap: 2.0, style: st }) { mut v =>
+                        let title = r.get("identity")
+                        line(mut v, "name", if title.is_empty() { r.get("mac-address") } else { title }, half - 12.0, c.text, 12.5, ui.FACE_MEDIUM)
+                        line(mut v, "ip", r.get("address"), half - 12.0, c.muted, 11.5, ui.FACE_REGULAR)
                     }
                 }
             }
-            n += 1
         }
-        if a.feeds[INTERFACES].rows.len() > 48 { line(mut v, "limit", "First 48 interfaces shown.", w, c.muted, 12.0, ui.FACE_REGULAR) }
-        if !a.feeds[INTERFACES].loaded { line(mut v, "read", "Reading interface inventory…", w, c.muted, 12.0, ui.FACE_REGULAR) }
+        n += 1
     }
+    if a.feeds[INTERFACES].rows.len() > 48 { line(mut v, "limit", "First 48 interfaces shown.", w, c.muted, 12.0, ui.FACE_REGULAR) }
+    if !a.feeds[INTERFACES].loaded { line(mut v, "read", "Reading interface inventory…", w, c.muted, 12.0, ui.FACE_REGULAR) }
 }
 
 pub fn monitor(a: App, room: tilebox.tile.Area, c: Colors, mut v: ui.View<Msg>) {

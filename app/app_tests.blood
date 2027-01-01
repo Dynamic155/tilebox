@@ -166,7 +166,7 @@ test "panes split, move, zoom and close from the keyboard" {
     let a = online()
     let first = a.spaces[0].focus
     a.update(.Do(.SplitRight))
-    assert a.arrange().tiles.len() == 4
+    assert a.arrange().tiles.len() == 5
     let fresh = a.spaces[0].focus
     assert fresh != first
     a.update(.FocusSide(.Left))
@@ -175,8 +175,8 @@ test "panes split, move, zoom and close from the keyboard" {
     assert a.arrange().tiles.len() == 1
     a.update(.Back)
     a.update(.Close(fresh))
-    assert a.arrange().tiles.len() == 3
-    for _i in 0..3u64 { a.update(.Do(.ClosePane)) }
+    assert a.arrange().tiles.len() == 4
+    for _i in 0..4u64 { a.update(.Do(.ClosePane)) }
     assert a.arrange().tiles.is_empty()
     a.update(.Do(.Open(ROUTES)))
     assert a.arrange().tiles.len() == 1
@@ -185,7 +185,7 @@ test "panes split, move, zoom and close from the keyboard" {
 test "opening a screen that is already visible focuses it" {
     let a = online()
     a.update(.Do(.Open(LOG)))
-    assert a.arrange().tiles.len() == 3
+    assert a.arrange().tiles.len() == 4
     assert a.spaces[0].focus == pane_of(a, LOG)
 }
 
@@ -516,7 +516,7 @@ test "demo layouts never replace a real router layout" {
     tilebox.ros.push_sentence(mut wire, ["!done", ".tag=1"])
     b.received(wire.view_of())
     assert b.phase is .Online
-    assert b.spaces[0].tree.panes().len() == 3
+    assert b.spaces[0].tree.panes().len() == 4
 }
 
 test "an unanswered read backs off and eventually refreshes" {
@@ -593,7 +593,7 @@ test "named workspaces survive a settings round trip and reject duplicate names"
     a.update(.Workspaces)
     a.update(.SpaceName("WAN monitoring"))
     a.update(.SpaceAdd)
-    assert a.spaces.len() == 5
+    assert a.spaces.len() == 6
     assert a.spaces[a.space].name == "WAN monitoring"
     a.update(.Do(.Open(MONITOR)))
     a.update(.SpaceName("Uplinks"))
@@ -606,7 +606,7 @@ test "named workspaces survive a settings round trip and reject duplicate names"
     b.apply(std.json.decode<Settings>(std.json.encode(a.settings()))?)
     b.update(.Demo)
     turns(mut b, 2)
-    assert b.spaces.len() == 5
+    assert b.spaces.len() == 6
     assert b.spaces[b.space].name == "Uplinks"
     assert b.panes[pane_index(b, MONITOR)].screen == MONITOR
 }
@@ -617,7 +617,11 @@ priv fn pane_index(a: App, screen: u64) -> u64 {
 }
 
 test "topology reads neighbor and bridge membership only when opened" {
-    let a = online()
+    let a = App.start()
+    a.now = 1000
+    a.update(.PickInterface(true))
+    a.update(.Demo)
+    turns(mut a, 2)
     assert !a.feeds[NEIGHBORS].loaded
     a.update(.Do(.Open(TOPOLOGY)))
     turns(mut a, 2)

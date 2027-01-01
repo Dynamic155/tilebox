@@ -1,0 +1,8 @@
+/// The part of the window that Windows leaves to the app: see native/title.c.
+namespace tilebox
+
+pub extern service TitleNative {
+    pub fn begin() = "bb_title_begin"
+    pub fn spot(x: i32, y: i32, w: i32, h: i32) = "bb_title_spot"
+    pub fn apply(host: u64, height: i32) -> i32 = "bb_title_apply"
+}

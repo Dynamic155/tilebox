@@ -21,6 +21,12 @@ priv fn first_id(a: tilebox.app.App, screen: u64, at: u64) -> str { a.feeds[scre
 /// The app in the state `scene` names.
 pub fn scene(name: str) -> tilebox.app.App {
     let a = tilebox.app.App.start()
+    // `home-small` and `home-large` use other window sizes.
+    if name.ends_with("-small") { a.w = 900.0; a.h = 600.0 }
+    if name.ends_with("-large") { a.w = 1586.0; a.h = 992.0 }
+    // 14:22 on a fixed day, so pictures do not change from run to run.
+    a.wall = 1_798_813_320_000
+    a.now = 1000
     if name.ends_with("-classic") { a.classic_ui = true }
     for t in tilebox.app.themes() { if name.ends_with("-${t.id}") { a.theme = tilebox.app.theme_index(t.id) } }
     if name.starts_with("lab") {
@@ -35,10 +41,14 @@ pub fn scene(name: str) -> tilebox.app.App {
         return a
     }
     if name == "settings-start" { a.update(.OpenSettings); return a }
-    if name == "signin" || name == "signin-new" {
+    if name.starts_with("signin") {
         a.host = "192.168.88.1"
-        if name == "signin" {
+        if name.contains("saved") { a.page = .Saved }
+        if name.contains("recent") { a.page = .Recent }
+        if name.contains("groups") { a.page = .Groups }
+        if name != "signin-new" {
             a.host = "10.10.10.1"
+            a.near_at = a.now
             a.near = [
                 tilebox.ros.Neighbor { name: "branch-ap", address: "10.10.10.4", mac: "48:A9:8A:33:02:01", board: "cAP ax", version: "7.16.2" }
                 tilebox.ros.Neighbor { name: "core-switch", address: "10.10.10.2", mac: "48:A9:8A:33:01:10", board: "CRS326-24G-2S+", version: "7.16.2" }
@@ -46,9 +56,9 @@ pub fn scene(name: str) -> tilebox.app.App {
                 tilebox.ros.Neighbor { name: "office-gw", address: "10.10.10.1", mac: "48:A9:8A:10:22:01", board: "RB5009UG+S+", version: "7.16.2" }
             ]
             a.saved = [
-                tilebox.app.Saved { name: "office-gw", host: "10.10.10.1", port: "8728", user: "admin" }
-                tilebox.app.Saved { name: "branch-cpt", host: "10.50.0.1", port: "8728", user: "netops" }
-                tilebox.app.Saved { name: "home-hap-ax3", host: "192.168.88.1", port: "8728", user: "admin" }
+                tilebox.app.Saved { name: "office-gw", host: "10.10.10.1", port: "8729", user: "admin", secure: true, board: "RB5009UG+S+", version: "7.16.2", mac: "48:A9:8A:10:22:01", group: "Head office", used: 1_798_813_000_000 }
+                tilebox.app.Saved { name: "branch-cpt", host: "10.50.0.1", port: "8729", user: "netops", secure: true, board: "RB750Gr3", version: "7.14.3", mac: "74:4D:28:AA:0C:17", group: "Branches", used: 1_798_727_000_000 }
+                tilebox.app.Saved { name: "home-gateway", host: "192.168.88.1", port: "8729", user: "admin", secure: true, board: "hAP ax3", version: "7.15.3", mac: "C4:AD:34:2B:7F:90", used: 1_798_640_000_000 }
             ]
             // Screenshot scenes use an empty password field; do not put credentials in fixtures.
         } else {
@@ -58,7 +68,7 @@ pub fn scene(name: str) -> tilebox.app.App {
     }
     a.update(.Demo)
     a.pump_demo()
-    run_demo(mut a, 50)
+    run_demo(mut a, 290)
     if name.starts_with("network") { a.update(.Do(.Go(1))); run_demo(mut a, 3) }
     if name.starts_with("firewall") {
         a.update(.Do(.Go(2)))
@@ -84,7 +94,7 @@ pub fn scene(name: str) -> tilebox.app.App {
     if name == "palette" { a.update(.Palette); a.update(.PaletteText("open")); a.update(.PaletteStep(true)) }
     if name == "drag" { a.update(.DragPane(a.panes[0].id, 1300.0, 200.0)) }
     if name == "command" {
-        a.update(.Do(.Go(3)))
+        a.update(.Do(.Go(4)))
         let id = a.panes[9].id
         for t in ["/ip address print where interface=vlan10-staff", "/ip address print", "/ip address add address=10.1.1.1/24 interface=nope"] {
             a.update(.CommandText(id, t.clone()))
@@ -94,7 +104,7 @@ pub fn scene(name: str) -> tilebox.app.App {
         a.update(.Split(id, .Right))
     }
     if name == "menus" {
-        a.update(.Do(.Go(3)))
+        a.update(.Do(.Go(4)))
         a.update(.Do(.Open(tilebox.app.MENUS)))
         a.update(.OpenMenu("/ip/dns"))
         a.update(.OpenMenu("/interface/vlan"))
@@ -109,7 +119,7 @@ pub fn scene(name: str) -> tilebox.app.App {
     }
     if name == "reboot" { a.update(.RunForm("/system/reboot", "")); run_demo(mut a, 1) }
     if name == "ping" {
-        a.update(.Do(.Go(3)))
+        a.update(.Do(.Go(4)))
         a.update(.Do(.Tool(0)))
         run_demo(mut a, 1)
         a.update(.FormValue(0, "1.1.1.1"))
@@ -117,7 +127,7 @@ pub fn scene(name: str) -> tilebox.app.App {
         run_demo(mut a, 9)
     }
     if name.starts_with("operations") || name == "topology" || name == "monitor" || name == "backups" {
-        a.update(.SpaceName("Operations"))
+        a.update(.SpaceName("Review"))
         a.update(.SpaceAdd)
         if name.starts_with("operations") {
             for sc in [tilebox.app.TOPOLOGY, tilebox.app.MONITOR, tilebox.app.INSPECTION] { a.update(.Do(.Open(sc))) }
@@ -137,13 +147,16 @@ pub fn scene(name: str) -> tilebox.app.App {
         for s in [tilebox.app.ROUTES, tilebox.app.LEASES, tilebox.app.FILTER] { a.update(.Do(.Open(s))) }
         run_demo(mut a, 3)
     }
-    a.tabs = [tilebox.app.TabInfo { id: 1, title: a.router_name(), phase: .Online }, tilebox.app.TabInfo { id: 2, title: "Branch router", phase: .SignedOut }]
+    a.tabs = [tilebox.app.TabInfo { id: 1, title: a.router_name(), phase: .Online }, tilebox.app.TabInfo { id: 2, title: "branch-cpt", phase: .SignedOut }, tilebox.app.TabInfo { id: 3, title: "lab-router", phase: .SignedOut }]
+    if name == "menu-layout" { a.update(.ShowMenu(.Layout)) }
+    if name == "menu-router" { a.update(.ShowMenu(.Router)) }
+    if name == "menu-uplink" { a.update(.ShowMenu(.Uplink)) }
     a
 }
 
-priv fn shell(_a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
+priv fn shell(a: tilebox.app.App, mut sh: ui.app.Shell<ui.app.Main, tilebox.app.Msg>) {
     sh.window_with(ui.app.MAIN, "BloodBox", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1360.0, h: 860.0 } }, capacity: 4096
+        kind: .Standard { initial_size: ui.Size { w: a.w, h: a.h } }, capacity: 4096
     })
 }
 

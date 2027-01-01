@@ -1,10 +1,12 @@
 /// Line icons drawn on a 16 by 16 grid, so they look the same on every system.
 namespace tilebox.app
 
-/// Strokes of an icon. Each group of four digits (base 17, `0` to `g`) is a line `x1 y1 x2 y2`.
+/// Strokes of an icon in base 17 digits, `0` to `g`. Four digits are a line `x1 y1 x2 y2`, `o` with
+/// three is a circle `x y r`, and `q` with five is an arc `x y r start end`, clockwise from the right
+/// in sixteenths of a turn. Radii are in half units.
 priv fn strokes(name: str) -> str {
     match name {
-        "search" => "3855 5595 95b8 b8ba ba9c 9c5c 5c38 abde"
+        "search" => "o77a aaee"
         "plus" => "838d 38d8"
         "xmark" => "44cc c44c"
         "chart.bar" => "4d49 8d84 cdc7"
@@ -32,6 +34,43 @@ priv fn strokes(name: str) -> str {
         "info" => "3373 73d3 d3dd dd3d 3d33 878b 8586"
         "settings" => "24e4 6266 28e8 a6aa 2cec 6a6e"
         "check" => "487b 7bc5"
+        "" => ""
+        "home" => "2882 82e8 474e 4ece cec7 6e6a 6aaa aaae"
+        "tree" => "62a2 a2a6 a666 6662 1a5a 5a5e 5e1e 1e1a bafa fafe febe beba 8688 38d8 383a d8da"
+        "layers" => "2582 82e5 e588 8825 288b 8be8 2b8e 8eeb"
+        "flask" => "62a2 7276 763d 3ddd dd96 9692 5aba"
+        "about" => "o88c 878b 8586"
+        "plug" => "6265 a2a5 45c5 4548 c5c8 486b c8ab 6bab 8b8e"
+        "trend" => "222e 2eee 4b78 789a 9ae5"
+        "grid" => "2272 7277 7727 2722 92e2 e2e7 e797 9792 2979 797e 7e2e 2e29 99e9 e9ee ee9e 9e99"
+        "disk" => "3453 53b3 b3d4 d4b5 b555 5534 343c d4dc 3c5d 5dbd bddc 3859 59b9 b9d8"
+        "camera" => "25e5 e5ed ed2d 2d25 5563 63a3 a3b5 o895"
+        "doc" => "32d2 d2de de3e 3e32 65b5 68b8 6b9b"
+        "console" => "23e3 e3ed ed2d 2d23 5678 785a 9aba"
+        "bullets" => "2434 64e4 2838 68e8 2c3c 6cec"
+        "cpu" => "44c4 c4cc cc4c 4c44 6666 66a6 a6aa aa6a 6a66 6264 a2a4 6c6e acae 2646 2a4a c6e6 caea"
+        "memory" => "15f5 f5fb fb1b 1b15 4749 7779 a7a9 d7d9 3b3d 6b6d 9b9d cbcd"
+        "router" => "19f9 f9fd fd1d 1d19 8389 4b5b 7b8b abbb"
+        "rack" => "15f5 f5fb fb1b 1b15 3949 5969 7989 badb"
+        "wifi" => "q8dgae q8daae o8d1"
+        "cloud" => "4cdc q4964c q7789f qc96bg qc9604"
+        "tower" => "875e 87be 6bab o851 q85679 q85a79 q856fg q85601 q85afg q85a01"
+        "layout" => "23e3 e3ed ed2d 2d23 737d 78e8"
+        "bookmark" => "42c2 c2ce ce8b 8b4e 4e42"
+        "clock" => "o88c 8488 88ba"
+        "radar" => "o882 q8886a q88c6a q888eg q88802 q88ceg q88c02"
+        "funnel" => "23e3 2379 e399 797d 999b 7d9b"
+        "refresh" => "q88a9f q88a17 d3d6 d6a6 3d3a 3a6a"
+        "eye" => "1854 54b4 b4f8 f8bc bc5c 5c18 o884"
+        "eye.off" => "1854 54b4 b4f8 f8bc bc5c 5c18 o884 3dd3"
+        "lock" => "47c7 c7ce ce4e 4e47 q8568g 5557 b5b7"
+        "warning" => "82fe fe1e 1e82 868a 8c8d"
+        "guard" => "81e3 e3e8 e88f 8f28 2823 2381"
+        "guard.ok" => "81e3 e3e8 e88f 8f28 2823 2381 5879 79b6"
+        "jack" => "23e3 e3ed ed2d 2d23 4d4a 4a6a 6a68 68a8 a8aa aaca cacd"
+        "cage" => "15f5 f5fb fb1b 1b15 3777 7779 7939 3937 a8d8"
+        "gear" => "o885 o88a 8183 8d8f 1838 d8f8 3344 ccdd 3d4c c4d3"
+        "next" => "64a8 a86c"
         _ => "8888"
     }
 }
@@ -47,18 +86,24 @@ pub fn glyph(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Colo
     let spec = strokes(name)
     let unit = size / 16.0
     v.canvas(key, ui.Size { w: size, h: size }) { mut g, _t =>
-        let nums: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let nums: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
         let n: u64 = 0
+        let want: u64 = 4
+        let pen = ui.canvas.StrokeStyle { width: std.num.min(size * 0.088, 1.9), ink: color }
         for i in 0..spec.len() {
-            if grid(spec.byte(i)) is .Some(x) {
-                nums[n] = x * unit
-                n += 1
+            let b = spec.byte(i)
+            if b == 'o' { want = 3; n = 0; continue }
+            if b == 'q' { want = 5; n = 0; continue }
+            if grid(b) is .Some(x) { nums[n] = x; n += 1 } else { n = 0; want = 4 }
+            if n < want { continue }
+            n = 0
+            let from = ui.canvas.Pt { x: nums[0] * unit, y: nums[1] * unit }
+            if want == 4 {
+                g.line(from, ui.canvas.Pt { x: nums[2] * unit, y: nums[3] * unit }, pen)
             } else {
-                n = 0
-            }
-            if n == 4 {
-                n = 0
-                g.line(ui.canvas.Pt { x: nums[0], y: nums[1] }, ui.canvas.Pt { x: nums[2], y: nums[3] }, ui.canvas.StrokeStyle { width: size * 0.095, ink: color })
+                let turn: f32 = 0.3926991
+                let (a, z): (f32, f32) = if want == 3 { (0.0, 16.0) } else { (nums[3], nums[4]) }
+                g.arc(from, nums[2] * unit * 0.5, a * turn, z * turn, pen)
             }
         }
     }
