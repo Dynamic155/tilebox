@@ -627,7 +627,7 @@ pub fn main() -> u8 {
             }
             a.now = std.sys.Clock.now() / 1_000_000
             loops += 1
-            if loops == 1 || loops == 20 { std.sys.Fs.write_atomic("loop-debug.txt", std.bytes.of_str("loops $loops revealed $startup_revealed")) catch { std.sys.IoError { .. } => {} } }
+            if loops == 1 || loops % 10 == 0 { std.sys.Fs.write_atomic("loop-debug.txt", std.bytes.of_str("loops $loops revealed $startup_revealed online ${a.phase is .Online} args ${args.len()} ${if args.len() > 0 { args[0].clone() } else { "" }} spots ${a.title_spots().len()} wide ${a.w}")) catch { std.sys.IoError { .. } => {} } }
             // Read again now and then, for when the clock or the time zone changes.
             if a.now >= wall_read + 30_000 { wall_read = a.now; a.wall = wall_offset() }
             for i in 0..parked.len() { parked[i].wall = a.wall }
