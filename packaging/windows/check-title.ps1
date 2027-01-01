@@ -45,5 +45,5 @@ try {
 } finally {
     if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
     Write-Host 'Messages from BloodBox:'
-    Get-Content title-errors.txt, title-debug.txt, loop-debug.txt -ErrorAction SilentlyContinue | Write-Host
+    Get-Content title-errors.txt -ErrorAction SilentlyContinue | Write-Host
 }
