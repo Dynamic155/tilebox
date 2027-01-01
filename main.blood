@@ -636,6 +636,7 @@ pub fn main() -> u8 {
                 let spots = a.title_spots()
                 if spots != marked {
                     let done = mark_title(a, r.window_handle(ui.app.MAIN))
+                    std.sys.Stdio.eprintln("title $done, ${spots.len()} spots, first ${spots[0].0} ${spots[0].2}")
                     // Tried again on the next turn when the window is not ready yet.
                     if done == 1 { marked = spots }
                     else {

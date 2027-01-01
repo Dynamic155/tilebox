@@ -27,6 +27,7 @@ try {
     $r = New-Object Win+Rect
     [void][Win]::GetClientRect($h, [ref]$r)
     Write-Host "Window '$($app.MainWindowTitle)', $($r.R) by $($r.B)"
+    Write-Host "Lower in the title bar: $([Win]::Hit($h, 60, 42)), in the workspace bar: $([Win]::Hit($h, 60, 60))"
     # 1 is the app itself, 2 drags the window, 8, 9 and 20 are minimize, maximize and close.
     $want = @(
         @('logo', 60, 24, 2), @('session tab', 180, 24, 1), @('new session', 310, 24, 1), @('empty space', 360, 24, 2),
@@ -34,7 +35,6 @@ try {
         @('workspace tab', 260, 72, 1)
     )
     $bad = 0
-    Get-Content title-errors.txt -ErrorAction SilentlyContinue | Write-Host
     foreach ($w in $want) {
         $got = [Win]::Hit($h, $w[1], $w[2])
         $ok = $got -eq $w[3]
@@ -42,4 +42,8 @@ try {
         Write-Host ("{0,-14} at {1},{2}: {3} {4}" -f $w[0], $w[1], $w[2], $got, $(if ($ok) { 'ok' } else { "expected $($w[3])" }))
     }
     if ($bad) { throw "$bad parts of the title bar are wrong" }
-} finally { if (!$app.HasExited) { $app.Kill() } }
+} finally {
+    if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+    Write-Host 'Messages from BloodBox:'
+    Get-Content title-errors.txt | Write-Host
+}
